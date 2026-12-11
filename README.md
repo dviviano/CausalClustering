@@ -18,6 +18,8 @@ Viviano, D., Lei, L., Imbens, G., Karrer, B., Schrijvers, O., & Shi, L. (2026). 
 
 ## Installation
 
+To install this modified copy, run `R CMD INSTALL .` from this directory.
+
 Install the development version from GitHub with:
 
 ```r
@@ -72,6 +74,7 @@ fit <- causal_clustering_algorithm(
   max_k = 12,
   engine = "sdp",
   methods = available_discretization_methods(),
+  refinement = TRUE,
   seed = 123
 )
 
@@ -86,6 +89,22 @@ head(fit$clusters)
 ```
 
 The returned object contains the selected clustering, the selected number of clusters, the selected rounding method, the realized value of the design objective, and diagnostic information from the optimization step.
+
+## Greedy refinement
+
+By default, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
+
+```r
+fit <- causal_clustering_algorithm(W, xi = 1, seed = 123)
+rounded <- causal_clustering_algorithm(W, xi = 1, seed = 123, refinement = FALSE)
+fit$refinement$initial_k
+fit$selected_k
+fit$refinement$trace
+```
+
+The final partition respects the requested K range and any active cluster-size cap. Setting `min_k = max_k` allows unit moves at fixed K. An explicitly included Bernoulli candidate can have K equal to the number of units. With a scalar calibration, the trace reports loss and gains on the paper's scale of `n * fit$objective`. With a calibration range it reports endpoint regret.
+
+To refine an existing assignment, call `refine_causal_clustering_greedy(W, clusters, xi)`. In the four applications, use one call per Chinese region at each calibration. For Kenya, Peru and India, first round the separate component SDPs with `refinement = FALSE`, give each component its own cluster IDs, then call the helper once on the entire study network.
 
 ## Calibration grids
 
@@ -166,6 +185,7 @@ Main user-facing function. It accepts either a single calibration value or a cal
 | Search range | `min_k`, `max_k`, and optionally `n_eig`. These define the candidate number of clusters and the embedding dimension used for rounding. |
 | Engine | `engine = "sdp"` for the semidefinite relaxation, or `engine = "spectral"` for a lightweight scalar-calibration heuristic. |
 | Rounding | `methods`, usually from `available_discretization_methods()`. Requested methods are tried and the rounded candidate with the smallest realized objective is selected. |
+| Refinement | `refinement = TRUE` (the default) applies greedy refinement once to the selected rounded partition. Set `refinement = FALSE` to return that rounded partition directly. |
 | Optional constraints | `k_constraint`, `gamma_bar`, and `box_constraints`. These control optional size and box constraints for the SDP engine. |
 | Reproducibility and storage | `seed`, `try_sign_flip`, `keep_search_matrices`, and `keep_sdp_solutions`. |
 
@@ -175,13 +195,14 @@ Main outputs:
 |---|---|
 | `clusters` | Integer cluster labels for the selected design. |
 | `selected_k` | Selected number of clusters. |
-| `selected_method` | Rounding or discretization method selected after candidate evaluation. |
+| `selected_method` | Rounding method that supplied the starting partition. |
+| `refinement` | Starting partition, K, objective and accepted edits when refinement is enabled. |
 | `objective` | Selected value of the design criterion. For grid/range calls, this is the selected endpoint-regret criterion. |
 | `components` | Bias, variance, number of clusters, and cluster sizes for the selected clustering. |
 | `Gamma_n` | SDP approximation certificate, when available. |
 | `certificate_valid` | Whether the approximation certificate is available and valid for the call. |
 | `sdp_lower_bound` or `endpoint_lower_bounds` | SDP lower bound diagnostics, when available. |
-| `search_result`, `solutions`, `rho_values` | Candidate-level optimization output. |
+| `search_result`, `solutions`, `rho_values` | Rounding candidates and their scores before greedy refinement. |
 
 ### `clustering_objective_components()`
 
@@ -306,10 +327,26 @@ fit$certificate_valid
 fit$sdp_lower_bound
 ```
 
-The argument `k_constraint` controls whether the SDP relaxation is solved once and rounded over the candidate K grid, or solved separately with K-specific constraints.
+For a scalar calibration, `k_constraint = FALSE` solves one SDP across the K grid. With `k_constraint = TRUE`, each K has its own SDP with cluster-size bounds, and rounding filters out partitions that exceed the size cap.
 
-- `k_constraint = FALSE`: solve one relaxation and round it over the K grid.
-- `k_constraint = TRUE`: solve a K-specific SDP relaxation for each candidate K, with optional size and box constraints.
+In either mode, `box_constraints = TRUE` adds `X_ij >= 0` for every `i < j`. The default is `k_constraint = FALSE, box_constraints = TRUE`. Set both switches to `FALSE` to reproduce the original shared relaxation. For calibration ranges, `box_constraints` applies to both endpoints and the regret SDP, and `k_constraint` controls the size filter on the rounded partitions.
+
+## Optional Gurobi refinement
+
+After a fixed-calibration SDP fit, call `refine_causal_clustering_gurobi()` to improve the rounded partition or tighten its optimality certificate. The ordinary clustering functions run the SDP and rounding workflow on their own.
+
+```r
+fit <- causal_clustering_algorithm(
+  W, xi = 1, min_k = 2, max_k = 8, seed = 1, keep_sdp_solutions = TRUE
+)
+refined <- refine_causal_clustering_gurobi(W, fit, time_limit = 60, epsilon = 0.01)
+refined[c("objective", "lower_bound", "epsilon", "target_met", "stop_reason")]
+refined$per_k
+```
+
+Use the same adjacency matrix and vertex order as the fit. The 60 seconds are shared across K. The requested `epsilon = 0.01` means that the returned objective may exceed the globally optimal risk by at most 1% when `target_met` is true. On a time limit, inspect the **achieved** `epsilon`. The per-K `gurobi_mipgap` uses Gurobi's incumbent as its denominator. The paper's global epsilon uses the smallest lower bound across all feasible K.
+
+The default backend uses the optional Gurobi R package and a working license. For an environment with `reticulate`, `gurobipy`, NumPy and SciPy, supply `backend = "python"`. A saved fit with default storage also works. Retaining the raw SDP solutions as above provides dual multipliers for stronger starting bounds.
 
 ## Lightweight spectral approximation
 

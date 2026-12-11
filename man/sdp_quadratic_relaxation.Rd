@@ -24,8 +24,9 @@ sdp_quadratic_relaxation(
 
 \item{k_constraint}{Whether to impose the optional K-dependent constraints.}
 
-\item{box_constraints}{Whether to impose \verb{0 <= X_ij <= 1} when
-\code{k_constraint = TRUE}.}
+\item{box_constraints}{Whether to impose \code{X_ij >= 0} for every \code{i < j},
+independently of \code{k_constraint}. A positive semidefinite X with unit
+diagonal already satisfies the upper bound of one.}
 }
 \value{
 An SDPT3 solution object with added entries \code{X_matrix}, \code{objective},

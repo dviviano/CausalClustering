@@ -277,27 +277,6 @@ spectral_relaxation_matrix <- function(W, xi) {
   0.5 * (B + t(B))
 }
 
-symmetric_entry_matrix <- function(n, i, j) {
-  M <- Matrix::Matrix(0, nrow = n, ncol = n, sparse = TRUE)
-  if (i == j) {
-    M[i, j] <- 1
-  } else {
-    M[i, j] <- 0.5
-    M[j, i] <- 0.5
-  }
-  M
-}
-
-empty_linear_block <- function(m) {
-  Matrix::Matrix(0, nrow = m, ncol = 1, sparse = TRUE)
-}
-
-linear_unit_block <- function(m, idx, value = 1) {
-  out <- empty_linear_block(m)
-  out[idx, 1] <- value
-  out
-}
-
 sdp_maxcut <- function(B) {
   check_sdp_dependencies()
   if (!is.matrix(B) || !is.numeric(B) || nrow(B) != ncol(B)) {
@@ -336,6 +315,54 @@ sdp_objective_value <- function(solution, xi, n) {
   as.numeric((xi / n^2) * sum(J * X) + Y[1, 1])
 }
 
+# A one-unit graph has X = 1 and zero bias. Its exact primal and dual
+# solutions also avoid SDPT3's unsupported one-dimensional PSD block.
+singleton_sdp <- function(value, y, epigraph_dual, slack = numeric(), dual_slack = numeric()) {
+  X <- list(matrix(1), diag(c(0, 1)))
+  Z <- list(matrix(0), diag(c(epigraph_dual, 0)))
+  if (length(slack)) {
+    X[[3L]] <- matrix(slack, ncol = 1L)
+    Z[[3L]] <- matrix(dual_slack, ncol = 1L)
+  }
+  list(X = X, y = matrix(y, ncol = 1L), Z = Z, pobj = value, dobj = value)
+}
+
+# Both clustering SDPs use X and a 2-by-2 squared-bias epigraph.
+solve_clustering_sdp <- function(A, C, b, linear_A, linear_cost, box_constraints) {
+  n <- nrow(C[[1]])
+  blk <- matrix(list("s", "s", n, 2L), nrow = 2L)
+  svec <- utils::getFromNamespace("svec", "sdpt3r")
+  At <- svec(blk, M = A, isspx = matrix(0, 2L, 1L))
+
+  if (box_constraints && n > 1L) {
+    # Each new column imposes X_ij - slack_ij = 0 for one i < j.
+    # In svec coordinates the off-diagonal entries of X carry a sqrt(2) factor.
+    off_diagonal <- which(svec(blk[1L, , drop = FALSE], diag(n)) == 0)
+    n_pairs <- length(off_diagonal)
+    selectors <- Matrix::sparseMatrix(
+      i = off_diagonal, j = seq_len(n_pairs), x = 1 / sqrt(2),
+      dims = c(nrow(At[[1]]), n_pairs)
+    )
+    At[[1]] <- cbind(At[[1]], selectors)
+    At[[2]] <- cbind(At[[2]], Matrix::Matrix(0, nrow(At[[2]]), n_pairs, sparse = TRUE))
+    linear_A <- Matrix::bdiag(linear_A, -Matrix::Diagonal(n_pairs))
+    linear_cost <- c(linear_cost, numeric(n_pairs))
+    b <- c(b, numeric(n_pairs))
+  }
+
+  if (length(linear_cost) > 0L) {
+    blk <- rbind(blk, list("l", length(linear_cost)))
+    At <- rbind(At, list(linear_A))
+    C <- rbind(C, list(matrix(linear_cost, ncol = 1L)))
+  }
+
+  sqlp <- utils::getFromNamespace("sqlp_base", "sdpt3r")
+  out <- sqlp(blk, At, C, b)
+  dim(out$X) <- NULL
+  dim(out$Z) <- NULL
+  out
+}
+
 #' SDP relaxation for Equation (11)
 #'
 #' @description Solves the semidefinite relaxation used by Algorithm 1.
@@ -347,8 +374,9 @@ sdp_objective_value <- function(solution, xi, n) {
 #' @param num_clusters Number of clusters K; required when `k_constraint = TRUE`.
 #' @param gamma_bar Maximum proportional cluster-size constant.
 #' @param k_constraint Whether to impose the optional K-dependent constraints.
-#' @param box_constraints Whether to impose `0 <= X_ij <= 1` when
-#'   `k_constraint = TRUE`.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j`,
+#'   independently of `k_constraint`. A positive semidefinite X with unit
+#'   diagonal already satisfies the upper bound of one.
 #'
 #' @return An SDPT3 solution object with added entries `X_matrix`, `objective`,
 #'   and `lower_bound`.
@@ -379,47 +407,23 @@ sdp_quadratic_relaxation <- function(W,
     }
   }
 
-  n_slacks <- 0L
-  if (isTRUE(k_constraint)) {
-    n_slacks <- n_slacks + 2L
-    if (isTRUE(box_constraints)) {
-      n_slacks <- n_slacks + 2L * as.integer(n * (n + 1L) / 2L)
-    }
-  }
-
-  n_blocks <- if (n_slacks > 0L) 3L else 2L
-  blk <- matrix(list(), n_blocks, 2)
-  blk[[1, 1]] <- "s"; blk[[1, 2]] <- n
-  blk[[2, 1]] <- "s"; blk[[2, 2]] <- 2
-  if (n_slacks > 0L) {
-    blk[[3, 1]] <- "l"; blk[[3, 2]] <- n_slacks
-  }
-
-  n_constraints <- n + 2L
-  if (isTRUE(k_constraint)) {
-    n_constraints <- n_constraints + 2L
-    if (isTRUE(box_constraints)) {
-      n_constraints <- n_constraints + 2L * as.integer(n * (n + 1L) / 2L)
-    }
-  }
-
-  C <- matrix(list(), n_blocks, 1)
-  A <- matrix(list(), n_blocks, n_constraints)
+  n_size_bounds <- if (isTRUE(k_constraint)) 2L else 0L
+  n_constraints <- n + 2L + n_size_bounds
+  C <- matrix(list(), 2L, 1L)
+  A <- matrix(list(), 2L, n_constraints)
   b <- numeric(n_constraints)
+  linear_A <- matrix(0, n_size_bounds, n_constraints)
 
   C[[1]] <- Matrix::Matrix((xi / n^2) * J, sparse = TRUE)
   C[[2]] <- Matrix::Matrix(c(1, 0, 0, 0), nrow = 2, ncol = 2, byrow = TRUE, sparse = TRUE)
-  if (n_slacks > 0L) C[[3]] <- empty_linear_block(n_slacks)
 
   zero_X <- function() Matrix::Matrix(0, nrow = n, ncol = n, sparse = TRUE)
   zero_Y <- function() Matrix::Matrix(0, nrow = 2, ncol = 2, sparse = TRUE)
-  zero_S <- function() empty_linear_block(n_slacks)
 
   for (k in seq_len(n)) {
     A[[1, k]] <- zero_X()
     A[[1, k]][k, k] <- 1
     A[[2, k]] <- zero_Y()
-    if (n_slacks > 0L) A[[3, k]] <- zero_S()
     b[k] <- 1
   }
 
@@ -427,7 +431,6 @@ sdp_quadratic_relaxation <- function(W,
   A[[1, row_y22]] <- zero_X()
   A[[2, row_y22]] <- zero_Y()
   A[[2, row_y22]][2, 2] <- 1
-  if (n_slacks > 0L) A[[3, row_y22]] <- zero_S()
   b[row_y22] <- 1
 
   row_z <- n + 2L
@@ -435,56 +438,29 @@ sdp_quadratic_relaxation <- function(W,
   A[[2, row_z]] <- zero_Y()
   A[[2, row_z]][1, 2] <- 0.5
   A[[2, row_z]][2, 1] <- 0.5
-  if (n_slacks > 0L) A[[3, row_z]] <- zero_S()
   b[row_z] <- sum(L) / n
 
-  row <- row_z
-  slack <- 0L
-
   if (isTRUE(k_constraint)) {
-    lower <- n^2 / num_clusters
-    upper <- gamma_bar * n^2 / num_clusters
-
-    row <- row + 1L; slack <- slack + 1L
-    A[[1, row]] <- Matrix::Matrix(J, sparse = TRUE)
-    A[[2, row]] <- zero_Y()
-    A[[3, row]] <- linear_unit_block(n_slacks, slack, -1)
-    b[row] <- lower
-
-    row <- row + 1L; slack <- slack + 1L
-    A[[1, row]] <- Matrix::Matrix(J, sparse = TRUE)
-    A[[2, row]] <- zero_Y()
-    A[[3, row]] <- linear_unit_block(n_slacks, slack, 1)
-    b[row] <- upper
-
-    if (isTRUE(box_constraints)) {
-      for (i in seq_len(n)) {
-        for (j in i:n) {
-          Eij <- symmetric_entry_matrix(n, i, j)
-
-          row <- row + 1L; slack <- slack + 1L
-          A[[1, row]] <- Eij
-          A[[2, row]] <- zero_Y()
-          A[[3, row]] <- linear_unit_block(n_slacks, slack, -1)
-          b[row] <- 0
-
-          row <- row + 1L; slack <- slack + 1L
-          A[[1, row]] <- Eij
-          A[[2, row]] <- zero_Y()
-          A[[3, row]] <- linear_unit_block(n_slacks, slack, 1)
-          b[row] <- 1
-        }
-      }
+    row_lower <- row_z + 1L
+    row_upper <- row_z + 2L
+    # Express the bounds in the same variance units as the objective.
+    size_matrix <- Matrix::Matrix(J / n^2, sparse = TRUE)
+    for (row in c(row_lower, row_upper)) {
+      A[[1, row]] <- size_matrix
+      A[[2, row]] <- zero_Y()
     }
+    linear_A[1L, row_lower] <- -1
+    linear_A[2L, row_upper] <- 1
+    b[row_lower] <- 1 / num_clusters
+    b[row_upper] <- gamma_bar / num_clusters
   }
 
-  svec_fun <- utils::getFromNamespace("svec", "sdpt3r")
-  sqlp_base_fun <- utils::getFromNamespace("sqlp_base", "sdpt3r")
-  Avec <- svec_fun(blk, M = A, isspx = matrix(0, nrow(blk), 1))
-  out <- sqlp_base_fun(blk, Avec, C, b)
-
-  dim(out$X) <- NULL
-  dim(out$Z) <- NULL
+  out <- if (n == 1L) {
+    slack <- if (n_size_bounds) c(0, gamma_bar - 1) else numeric()
+    singleton_sdp(xi, c(xi, 0, 0, numeric(n_size_bounds)), 1, slack, numeric(n_size_bounds))
+  } else {
+    solve_clustering_sdp(A, C, b, linear_A, numeric(n_size_bounds), box_constraints)
+  }
   out$X_matrix <- as.matrix(out$X[[1]])
   out$objective <- sdp_objective_value(out, xi, n)
   out$lower_bound <- out$objective
@@ -503,17 +479,20 @@ sdp_quadratic_relaxation <- function(W,
 #' @param xi_upper Positive upper endpoint of the xi range.
 #' @param lower_bound_lower SDP lower bound at `xi_lower`.
 #' @param lower_bound_upper SDP lower bound at `xi_upper`.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j`.
 #'
 #' @return An SDPT3 solution object with entries `X_matrix` and `rho`.
 sdp_regret_relaxation <- function(W,
                                   xi_lower,
                                   xi_upper,
                                   lower_bound_lower,
-                                  lower_bound_upper) {
+                                  lower_bound_upper,
+                                  box_constraints = TRUE) {
   check_sdp_dependencies()
   W <- validate_adjacency_matrix(W, binary = TRUE)
   xi_lower <- validate_positive_xi(xi_lower, "xi_lower")
   xi_upper <- validate_positive_xi(xi_upper, "xi_upper")
+  box_constraints <- validate_box_constraints(box_constraints)
 
   if (xi_lower > xi_upper) {
     tmp <- xi_lower; xi_lower <- xi_upper; xi_upper <- tmp
@@ -533,29 +512,23 @@ sdp_regret_relaxation <- function(W,
   L <- left_normalized_adjacency(W)
   L_sym <- 0.5 * (L + t(L))
 
-  blk <- matrix(list(), 3, 2)
-  blk[[1, 1]] <- "s"; blk[[1, 2]] <- n
-  blk[[2, 1]] <- "s"; blk[[2, 2]] <- 2
-  blk[[3, 1]] <- "l"; blk[[3, 2]] <- 3
-
   n_constraints <- n + 4L
-  C <- matrix(list(), 3, 1)
-  A <- matrix(list(), 3, n_constraints)
+  C <- matrix(list(), 2L, 1L)
+  A <- matrix(list(), 2L, n_constraints)
   b <- numeric(n_constraints)
+  # Nonnegative variables are rho and one slack for each endpoint.
+  linear_A <- matrix(0, 3L, n_constraints)
 
   C[[1]] <- Matrix::Matrix(0, nrow = n, ncol = n, sparse = TRUE)
   C[[2]] <- Matrix::Matrix(0, nrow = 2, ncol = 2, sparse = TRUE)
-  C[[3]] <- Matrix::Matrix(c(1, 0, 0), nrow = 3, ncol = 1, sparse = TRUE)
 
   zero_X <- function() Matrix::Matrix(0, nrow = n, ncol = n, sparse = TRUE)
   zero_Y <- function() Matrix::Matrix(0, nrow = 2, ncol = 2, sparse = TRUE)
-  zero_S <- function() Matrix::Matrix(0, nrow = 3, ncol = 1, sparse = TRUE)
 
   for (k in seq_len(n)) {
     A[[1, k]] <- zero_X()
     A[[1, k]][k, k] <- 1
     A[[2, k]] <- zero_Y()
-    A[[3, k]] <- zero_S()
     b[k] <- 1
   }
 
@@ -563,7 +536,6 @@ sdp_regret_relaxation <- function(W,
   A[[1, row_y22]] <- zero_X()
   A[[2, row_y22]] <- zero_Y()
   A[[2, row_y22]][2, 2] <- 1
-  A[[3, row_y22]] <- zero_S()
   b[row_y22] <- 1
 
   row_z <- n + 2L
@@ -571,28 +543,32 @@ sdp_regret_relaxation <- function(W,
   A[[2, row_z]] <- zero_Y()
   A[[2, row_z]][1, 2] <- 0.5
   A[[2, row_z]][2, 1] <- 0.5
-  A[[3, row_z]] <- zero_S()
   b[row_z] <- sum(L) / n
 
   row_low <- n + 3L
   A[[1, row_low]] <- Matrix::Matrix(-(xi_lower / n^2) * J, sparse = TRUE)
   A[[2, row_low]] <- Matrix::Matrix(c(-1, 0, 0, 0), nrow = 2, ncol = 2, byrow = TRUE, sparse = TRUE)
-  A[[3, row_low]] <- Matrix::Matrix(c(lower_bound_lower, -1, 0), nrow = 3, ncol = 1, sparse = TRUE)
+  linear_A[, row_low] <- c(lower_bound_lower, -1, 0)
   b[row_low] <- 0
 
   row_up <- n + 4L
   A[[1, row_up]] <- Matrix::Matrix(-(xi_upper / n^2) * J, sparse = TRUE)
   A[[2, row_up]] <- Matrix::Matrix(c(-1, 0, 0, 0), nrow = 2, ncol = 2, byrow = TRUE, sparse = TRUE)
-  A[[3, row_up]] <- Matrix::Matrix(c(lower_bound_upper, 0, -1), nrow = 3, ncol = 1, sparse = TRUE)
+  linear_A[, row_up] <- c(lower_bound_upper, 0, -1)
   b[row_up] <- 0
 
-  svec_fun <- utils::getFromNamespace("svec", "sdpt3r")
-  sqlp_base_fun <- utils::getFromNamespace("sqlp_base", "sdpt3r")
-  Avec <- svec_fun(blk, M = A, isspx = matrix(0, nrow(blk), 1))
-  out <- sqlp_base_fun(blk, Avec, C, b)
-
-  dim(out$X) <- NULL
-  dim(out$Z) <- NULL
+  out <- if (n == 1L) {
+    risks <- c(xi_lower, xi_upper)
+    bounds <- c(lower_bound_lower, lower_bound_upper)
+    active <- which.max(risks / bounds)
+    rho <- risks[active] / bounds[active]
+    y_endpoint <- numeric(2L)
+    y_endpoint[active] <- 1 / bounds[active]
+    singleton_sdp(rho, c(rho, 0, 0, y_endpoint), sum(y_endpoint),
+                  c(rho, pmax(0, bounds * rho - risks)), c(0, y_endpoint))
+  } else {
+    solve_clustering_sdp(A, C, b, linear_A, c(1, 0, 0), box_constraints)
+  }
   out$X_matrix <- as.matrix(out$X[[1]])
   out$rho <- as.numeric(out$X[[3]][1, 1])
   out$objective <- out$rho
@@ -600,6 +576,7 @@ sdp_regret_relaxation <- function(W,
   out$xi_upper <- xi_upper
   out$lower_bound_lower <- lower_bound_lower
   out$lower_bound_upper <- lower_bound_upper
+  out$box_constraints <- box_constraints
   out
 }
 
@@ -984,8 +961,8 @@ best_search_clustering <- function(W,
 #'
 #' @description Implements Algorithm 1 for a fixed value of `xi`. With
 #' `k_constraint = FALSE`, the relaxation is solved once and rounded over the
-#' K grid. With `k_constraint = TRUE`, a separate K-specific SDP with optional
-#' constraints is solved for every K.
+#' K grid. With `k_constraint = TRUE`, a separate SDP imposes the size bounds
+#' for each K. Either mode can impose off-diagonal nonnegativity.
 #'
 #' @param W Symmetric binary adjacency matrix.
 #' @param xi Non-negative tuning parameter.
@@ -999,17 +976,28 @@ best_search_clustering <- function(W,
 #' @param objective_type Must be `"squared"` for Equation (9).
 #' @param k_constraint Boolean from Algorithm 1.
 #' @param gamma_bar Cluster-size constant for optional constraints.
-#' @param box_constraints Whether to impose `0 <= X_ij <= 1` in the K-specific SDP.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j` in
+#'   the SDP, independently of `k_constraint`.
 #' @param try_sign_flip Whether to try rounding both X and -X. This is useful when comparing multiple discretizations after a relaxation step.
 #' @param keep_sdp_solutions Whether to return full SDP objects.
 #'
+#' @param refinement Apply greedy refinement to the selected rounded partition.
+#'   The default is `TRUE`. With `FALSE`, return the original rounded fit.
+#' @details The K grid and any cluster-size cap apply throughout refinement.
+#'   The rounding method, index and per-K diagnostics identify the starting
+#'   partition. With refinement enabled, `refinement` records its labels, K,
+#'   objective and the edit trace. The selected K and objective describe the
+#'   final partition. See [refine_causal_clustering_greedy()].
+#'   For a refined scalar-calibration SDP fit, attaining zero loss proves
+#'   optimality and gives `Gamma_n = 1`. A positive loss below the numerical
+#'   SDP bound gives an unavailable ratio. The raw SDP values are retained.
 #' @return List containing the selected clustering, candidate objectives, SDP
 #'   lower bounds, and `Gamma_n` when available.
 #' @export
 search_causal_clustering <- function(W,
                                      xi = 0,
-                                     min_k = 2,
-                                     max_k = floor(nrow(W) / 2),
+                                     min_k = min(2L, nrow(W)),
+                                     max_k = max(min(2L, nrow(W)), floor(nrow(W) / 2)),
                                      n_eig = NULL,
                                      seed = NULL,
                                      engine = c("sdp", "spectral"),
@@ -1020,9 +1008,11 @@ search_causal_clustering <- function(W,
                                      gamma_bar = 10,
                                      box_constraints = TRUE,
                                      try_sign_flip = TRUE,
-                                     keep_sdp_solutions = FALSE) {
+                                     keep_sdp_solutions = FALSE,
+                                     refinement = TRUE) {
   W <- validate_adjacency_matrix(W, binary = TRUE)
   xi <- validate_xi(xi)
+  refinement <- validate_refinement(refinement)
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
   objective_type <- validate_objective_type(objective_type)
@@ -1047,7 +1037,8 @@ search_causal_clustering <- function(W,
         W = W,
         xi = xi,
         objective_type = objective_type,
-        k_constraint = FALSE
+        k_constraint = FALSE,
+        box_constraints = box_constraints
       )
       shared_search_mat <- shared_sdp_solution$X_matrix
       sdp_lower_bounds[] <- shared_sdp_solution$objective
@@ -1148,7 +1139,7 @@ search_causal_clustering <- function(W,
     !isTRUE(include_bernoulli) &&
     is.finite(gamma_n)
 
-  list(
+  fit <- list(
     clusters = best_clusters,
     solutions = solutions,
     objectives = stats::setNames(all_objectives, objective_names),
@@ -1174,6 +1165,8 @@ search_causal_clustering <- function(W,
     certificate_valid = certificate_valid,
     sdp_solutions = if (isTRUE(keep_sdp_solutions)) sdp_solutions else NULL
   )
+  if (refinement) fit <- refine_selected_partition(W, fit, xi, k_grid)
+  fit
 }
 
 #' Algorithm 1: causal clustering for one calibration value
@@ -1202,8 +1195,8 @@ search_causal_clustering <- function(W,
 #' @param k_constraint Logical Boolean from Algorithm 1.
 #' @param gamma_bar Upper cluster-size multiplier used by the optional
 #'   K-specific constraints.
-#' @param box_constraints Logical; whether to impose the optional constraints
-#'   `0 <= X_ij <= 1` when `k_constraint = TRUE`.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j` in
+#'   the SDP, independently of `k_constraint`.
 #' @param try_sign_flip Logical; if `TRUE`, round both the relaxation matrix
 #'   and its negative.
 #' @param keep_search_matrices Logical; if `TRUE`, keep the relaxation matrix in
@@ -1214,14 +1207,24 @@ search_causal_clustering <- function(W,
 #' @param calibration Optional positive scalar equal to
 #'   `lambda * phibar_n^2 / psibar`; converted to `xi = 1 / calibration`.
 #'
+#' @param refinement Apply greedy refinement to the selected rounded partition.
+#'   The default is `TRUE`. With `FALSE`, return the original rounded fit.
+#' @details The K grid and any cluster-size cap apply throughout refinement.
+#'   The rounding method, index and per-K diagnostics identify the starting
+#'   partition. With refinement enabled, `refinement` records its labels, K,
+#'   objective and the edit trace. The selected K and objective describe the
+#'   final partition. See [refine_causal_clustering_greedy()].
+#'   For a refined scalar-calibration SDP fit, attaining zero loss proves
+#'   optimality and gives `Gamma_n = 1`. A positive loss below the numerical
+#'   SDP bound gives an unavailable ratio. The raw SDP values are retained.
 #' @return A list containing the selected `clusters`, selected K, objective
 #'   value, objective components, SDP lower bounds, and the approximation
 #'   certificate `Gamma_n` when available.
 #' @export
 causal_clustering_algorithm1 <- function(W,
                                          xi = NULL,
-                                         min_k = 2,
-                                         max_k = floor(nrow(W) / 2),
+                                         min_k = min(2L, nrow(W)),
+                                         max_k = max(min(2L, nrow(W)), floor(nrow(W) / 2)),
                                          n_eig = NULL,
                                          seed = NULL,
                                          engine = c("sdp", "spectral"),
@@ -1235,7 +1238,8 @@ causal_clustering_algorithm1 <- function(W,
                                          keep_search_matrices = FALSE,
                                          keep_sdp_solutions = FALSE,
                                          xi_grid = NULL,
-                                         calibration = NULL) {
+                                         calibration = NULL,
+                                         refinement = TRUE) {
   W <- validate_adjacency_matrix(W, binary = TRUE)
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
@@ -1275,14 +1279,15 @@ causal_clustering_algorithm1 <- function(W,
     gamma_bar = gamma_bar,
     box_constraints = box_constraints,
     try_sign_flip = try_sign_flip,
-    keep_sdp_solutions = keep_sdp_solutions
+    keep_sdp_solutions = keep_sdp_solutions,
+    refinement = refinement
   )
 
-  components <- clustering_objective_components(W, sol$clusters)
-  objective <- compute_causal_clustering_objective(W, xi, sol$clusters, objective_type = objective_type)
+  components <- if (is.null(sol$components)) clustering_objective_components(W, sol$clusters) else sol$components
+  objective <- xi * components$variance + components$bias^2
   if (!isTRUE(keep_search_matrices)) sol$search_matrix <- NULL
 
-  list(
+  fit <- list(
     clusters = sol$clusters,
     xi = xi,
     selected_k = sol$selected_k,
@@ -1307,6 +1312,8 @@ causal_clustering_algorithm1 <- function(W,
     min_k = min(sol$k_grid),
     max_k = max(sol$k_grid)
   )
+  if (!is.null(sol$refinement)) fit$refinement <- sol$refinement
+  fit
 }
 
 # Algorithm 2 ---------------------------------------------------------------
@@ -1347,7 +1354,18 @@ canonicalize_clusters <- function(clusters) {
 #' @param gamma_bar Cluster-size constant for optional filtering.
 #' @param try_sign_flip Whether to try rounding both X and -X. This is useful when comparing multiple discretizations after a relaxation step.
 #' @param keep_sdp_solutions Whether to return full SDP solution objects.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j` in
+#'   both endpoint SDPs and the regret SDP.
 #'
+#' @param refinement Apply greedy refinement to the selected rounded partition.
+#'   The default is `TRUE`. With `FALSE`, return the original rounded fit.
+#'   For a calibration range, each accepted edit reduces worst endpoint regret.
+#' @details The K grid and any cluster-size cap apply throughout refinement.
+#'   The rounding method, index and per-K diagnostics identify the starting
+#'   partition. With refinement enabled, `refinement` records its labels, K,
+#'   objective and the edit trace. The selected K and objective describe the
+#'   final partition. See [refine_causal_clustering_greedy()].
+#'   For a range, trace losses are on the endpoint-regret scale.
 #' @return List containing the selected clustering, endpoint lower bounds, and
 #'   endpoint regret values.
 #' @export
@@ -1356,8 +1374,8 @@ causal_clustering_algorithm2 <- function(W,
                                          xi_upper = NULL,
                                          xi_range = NULL,
                                          calibration_range = NULL,
-                                         min_k = 2,
-                                         max_k = floor(nrow(W) / 2),
+                                         min_k = min(2L, nrow(W)),
+                                         max_k = max(min(2L, nrow(W)), floor(nrow(W) / 2)),
                                          n_eig = NULL,
                                          seed = NULL,
                                          engine = "sdp",
@@ -1366,11 +1384,14 @@ causal_clustering_algorithm2 <- function(W,
                                          k_constraint = FALSE,
                                          gamma_bar = 10,
                                          try_sign_flip = TRUE,
-                                         keep_sdp_solutions = FALSE) {
+                                         keep_sdp_solutions = FALSE,
+                                         box_constraints = TRUE,
+                                         refinement = TRUE) {
   W <- validate_adjacency_matrix(W, binary = TRUE)
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
   gamma_bar <- validate_gamma_bar(gamma_bar)
+  refinement <- validate_refinement(refinement)
 
   if (!identical(engine, "sdp")) {
     stop("Algorithm 2 requires `engine = 'sdp'`.", call. = FALSE)
@@ -1401,15 +1422,16 @@ causal_clustering_algorithm2 <- function(W,
   n <- nrow(W)
   k_grid <- validate_k_range(min_k, max_k, n)
 
-  lower_sdp <- sdp_quadratic_relaxation(W = W, xi = xi_lower, k_constraint = FALSE)
-  upper_sdp <- sdp_quadratic_relaxation(W = W, xi = xi_upper, k_constraint = FALSE)
+  lower_sdp <- sdp_quadratic_relaxation(W, xi_lower, box_constraints = box_constraints)
+  upper_sdp <- sdp_quadratic_relaxation(W, xi_upper, box_constraints = box_constraints)
 
   regret_sdp <- sdp_regret_relaxation(
     W = W,
     xi_lower = xi_lower,
     xi_upper = xi_upper,
     lower_bound_lower = lower_sdp$objective,
-    lower_bound_upper = upper_sdp$objective
+    lower_bound_upper = upper_sdp$objective,
+    box_constraints = box_constraints
   )
 
   X_hat <- regret_sdp$X_matrix
@@ -1507,7 +1529,7 @@ causal_clustering_algorithm2 <- function(W,
     NULL
   }
 
-  list(
+  fit <- list(
     clusters = best_clusters,
     selected_k = if (best_index <= length(k_grid)) k_grid[best_index] else n,
     selected_index = best_index,
@@ -1529,12 +1551,18 @@ causal_clustering_algorithm2 <- function(W,
     methods = methods,
     include_bernoulli = include_bernoulli,
     k_constraint = isTRUE(k_constraint),
+    box_constraints = box_constraints,
     min_k = min(k_grid),
     max_k = max(k_grid),
     gamma_bar = gamma_bar,
     engine = engine,
     objective_type = "squared"
   )
+  if (refinement) {
+    fit <- refine_selected_partition(W, fit, c(xi_lower, xi_upper), k_grid,
+                                     unname(fit$endpoint_lower_bounds))
+  }
+  fit
 }
 
 
@@ -1572,13 +1600,25 @@ causal_clustering_algorithm2 <- function(W,
 #' @param k_constraint Logical Boolean from Algorithm 1. For Algorithm 2 it
 #'   filters rounded candidates by the cluster-size constraint.
 #' @param gamma_bar Upper cluster-size multiplier used by optional constraints or filtering.
-#' @param box_constraints Logical; whether to impose optional `0 <= X_ij <= 1`
-#'   constraints when Algorithm 1 is run with `k_constraint = TRUE`.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j` in
+#'   each SDP, independently of `k_constraint`. Applies to scalar and range inputs.
 #' @param try_sign_flip Whether to try rounding both X and -X.
 #' @param keep_search_matrices Logical; if `TRUE`, keep the relaxation matrix in
 #'   Algorithm 1 results.
 #' @param keep_sdp_solutions Logical; if `TRUE`, keep raw SDP solution objects.
 #'
+#' @param refinement Apply greedy refinement to the selected rounded partition.
+#'   The default is `TRUE`. With `FALSE`, return the original rounded fit.
+#'   For a calibration range, each accepted edit reduces worst endpoint regret.
+#' @details The K grid and any cluster-size cap apply throughout refinement.
+#'   The rounding method, index and per-K diagnostics identify the starting
+#'   partition. With refinement enabled, `refinement` records its labels, K,
+#'   objective and the edit trace. The selected K and objective describe the
+#'   final partition. See [refine_causal_clustering_greedy()].
+#'   For a range, trace losses are on the endpoint-regret scale.
+#'   For a refined scalar-calibration SDP fit, attaining zero loss proves
+#'   optimality and gives `Gamma_n = 1`. A positive loss below the numerical
+#'   SDP bound gives an unavailable ratio. The raw SDP values are retained.
 #' @return A list. For scalar calibrations it contains the Algorithm 1 output,
 #'   including `clusters`, `selected_k`, `selected_method`, `objective`,
 #'   `components`, SDP lower bounds, and `Gamma_n` when available. For grids or
@@ -1593,8 +1633,8 @@ causal_clustering_algorithm <- function(W,
                                         xi_range = NULL,
                                         calibration_grid = NULL,
                                         calibration_range = NULL,
-                                        min_k = 2,
-                                        max_k = floor(nrow(W) / 2),
+                                        min_k = min(2L, nrow(W)),
+                                        max_k = max(min(2L, nrow(W)), floor(nrow(W) / 2)),
                                         n_eig = NULL,
                                         seed = NULL,
                                         engine = c("sdp", "spectral"),
@@ -1606,7 +1646,8 @@ causal_clustering_algorithm <- function(W,
                                         box_constraints = TRUE,
                                         try_sign_flip = TRUE,
                                         keep_search_matrices = FALSE,
-                                        keep_sdp_solutions = FALSE) {
+                                        keep_sdp_solutions = FALSE,
+                                        refinement = TRUE) {
   W <- validate_adjacency_matrix(W, binary = TRUE)
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
@@ -1647,7 +1688,8 @@ causal_clustering_algorithm <- function(W,
       box_constraints = box_constraints,
       try_sign_flip = try_sign_flip,
       keep_search_matrices = keep_search_matrices,
-      keep_sdp_solutions = keep_sdp_solutions
+      keep_sdp_solutions = keep_sdp_solutions,
+      refinement = refinement
     )
     out$algorithm <- "algorithm1_fixed_calibration"
     out
@@ -1671,7 +1713,9 @@ causal_clustering_algorithm <- function(W,
       k_constraint = k_constraint,
       gamma_bar = gamma_bar,
       try_sign_flip = try_sign_flip,
-      keep_sdp_solutions = keep_sdp_solutions
+      keep_sdp_solutions = keep_sdp_solutions,
+      box_constraints = box_constraints,
+      refinement = refinement
     )
     out$algorithm <- "algorithm2_endpoint_regret"
     out
@@ -1747,7 +1791,18 @@ causal_clustering_algorithm <- function(W,
 #' @param try_sign_flip Logical; if `TRUE`, round both the relaxation matrix and
 #'   its negative.
 #' @param keep_sdp_solutions Logical; if `TRUE`, keep raw SDP solution objects.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j` in
+#'   both endpoint SDPs and the regret SDP.
 #'
+#' @param refinement Apply greedy refinement to the selected rounded partition.
+#'   The default is `TRUE`. With `FALSE`, return the original rounded fit.
+#'   For a calibration range, each accepted edit reduces worst endpoint regret.
+#' @details The K grid and any cluster-size cap apply throughout refinement.
+#'   The rounding method, index and per-K diagnostics identify the starting
+#'   partition. With refinement enabled, `refinement` records its labels, K,
+#'   objective and the edit trace. The selected K and objective describe the
+#'   final partition. See [refine_causal_clustering_greedy()].
+#'   For a range, trace losses are on the endpoint-regret scale.
 #' @return The list returned by [causal_clustering_algorithm2()].
 #' @export
 adaptive_causal_clustering <- function(W,
@@ -1755,8 +1810,8 @@ adaptive_causal_clustering <- function(W,
                                        xi_grid = NULL,
                                        xi_range = NULL,
                                        calibration_range = NULL,
-                                       min_k = 2,
-                                       max_k = floor(nrow(W) / 2),
+                                       min_k = min(2L, nrow(W)),
+                                       max_k = max(min(2L, nrow(W)), floor(nrow(W) / 2)),
                                        n_eig = NULL,
                                        seed = NULL,
                                        engine = "sdp",
@@ -1766,7 +1821,9 @@ adaptive_causal_clustering <- function(W,
                                        k_constraint = FALSE,
                                        gamma_bar = 10,
                                        try_sign_flip = TRUE,
-                                       keep_sdp_solutions = FALSE) {
+                                       keep_sdp_solutions = FALSE,
+                                       box_constraints = TRUE,
+                                       refinement = TRUE) {
   engine <- match.arg(engine)
   objective_type <- validate_objective_type(objective_type)
 
@@ -1798,7 +1855,9 @@ adaptive_causal_clustering <- function(W,
     k_constraint = k_constraint,
     gamma_bar = gamma_bar,
     try_sign_flip = try_sign_flip,
-    keep_sdp_solutions = keep_sdp_solutions
+    keep_sdp_solutions = keep_sdp_solutions,
+    box_constraints = box_constraints,
+    refinement = refinement
   )
 }
 

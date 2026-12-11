@@ -10,8 +10,8 @@ adaptive_causal_clustering(
   xi_grid = NULL,
   xi_range = NULL,
   calibration_range = NULL,
-  min_k = 2,
-  max_k = floor(nrow(W)/2),
+  min_k = min(2L, nrow(W)),
+  max_k = max(min(2L, nrow(W)), floor(nrow(W)/2)),
   n_eig = NULL,
   seed = NULL,
   engine = "sdp",
@@ -21,7 +21,9 @@ adaptive_causal_clustering(
   k_constraint = FALSE,
   gamma_bar = 10,
   try_sign_flip = TRUE,
-  keep_sdp_solutions = FALSE
+  keep_sdp_solutions = FALSE,
+  box_constraints = TRUE,
+  refinement = TRUE
 )
 }
 \arguments{
@@ -65,6 +67,13 @@ the cluster-size constraint.}
 its negative.}
 
 \item{keep_sdp_solutions}{Logical; if \code{TRUE}, keep raw SDP solution objects.}
+
+\item{box_constraints}{Whether to impose \code{X_ij >= 0} for every \code{i < j} in
+both endpoint SDPs and the regret SDP.}
+
+\item{refinement}{Apply greedy refinement to the selected rounded partition.
+The default is \code{TRUE}. With \code{FALSE}, return the original rounded fit.
+For a calibration range, each accepted edit reduces worst endpoint regret.}
 }
 \value{
 The list returned by \code{\link[=causal_clustering_algorithm2]{causal_clustering_algorithm2()}}.
@@ -73,4 +82,12 @@ The list returned by \code{\link[=causal_clustering_algorithm2]{causal_clusterin
 Public wrapper for Algorithm 2. Supply either \code{xi_range},
 \code{xi_grid}, \code{calibration_range}, or \code{calibration_grid}; the function converts
 the input to an endpoint range and calls \code{\link[=causal_clustering_algorithm2]{causal_clustering_algorithm2()}}.
+}
+\details{
+The K grid and any cluster-size cap apply throughout refinement.
+The rounding method, index and per-K diagnostics identify the starting
+partition. With refinement enabled, \code{refinement} records its labels, K,
+objective and the edit trace. The selected K and objective describe the
+final partition. See \code{\link[=refine_causal_clustering_greedy]{refine_causal_clustering_greedy()}}.
+For a range, trace losses are on the endpoint-regret scale.
 }

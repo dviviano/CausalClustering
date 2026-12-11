@@ -9,7 +9,7 @@ run_single_network(
   parameters_graph = list(type_graph = "geometric", n = 100, neighb = 2),
   W = NULL,
   xi_seq = seq(from = 0.1, to = 10, by = 1),
-  min_k = 2,
+  min_k = min(2L, nrow(W)),
   max_k = NULL,
   include_louvain = FALSE,
   engine = c("sdp", "spectral"),
@@ -17,7 +17,8 @@ run_single_network(
   objective_type = "squared",
   k_constraint = FALSE,
   gamma_bar = 10,
-  box_constraints = TRUE
+  box_constraints = TRUE,
+  refinement = TRUE
 )
 }
 \arguments{
@@ -46,8 +47,10 @@ the semidefinite relaxation and \code{"spectral"} for a spectral heuristic.}
 
 \item{gamma_bar}{Upper cluster-size multiplier used when \code{k_constraint = TRUE}.}
 
-\item{box_constraints}{Logical; whether to include optional box constraints
-when \code{k_constraint = TRUE}.}
+\item{box_constraints}{Whether to impose \code{X_ij >= 0} for every \code{i < j} in
+the SDP, independently of \code{k_constraint}.}
+
+\item{refinement}{Whether to apply greedy refinement to each selected causal partition.}
 }
 \value{
 A list with \code{results}, \code{W}, and \code{clusters}.

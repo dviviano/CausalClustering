@@ -13,8 +13,10 @@
 #' @param objective_type Must be `"squared"`.
 #' @param k_constraint Logical; passed to `search_causal_clustering()`.
 #' @param gamma_bar Upper cluster-size multiplier used when `k_constraint = TRUE`.
-#' @param box_constraints Logical; whether to include optional box constraints
-#'   when `k_constraint = TRUE`.
+#' @param box_constraints Whether to impose `X_ij >= 0` for every `i < j` in
+#'   the SDP, independently of `k_constraint`.
+#'
+#' @param refinement Whether to apply greedy refinement to each selected causal partition.
 #'
 #' @return A list with `results`, `W`, and `clusters`.
 #' @export
@@ -22,7 +24,7 @@ run_single_network <- function(seed,
                                parameters_graph = list(type_graph = "geometric", n = 100, neighb = 2),
                                W = NULL,
                                xi_seq = seq(from = 0.1, to = 10, by = 1),
-                               min_k = 2,
+                               min_k = min(2L, nrow(W)),
                                max_k = NULL,
                                include_louvain = FALSE,
                                engine = c("sdp", "spectral"),
@@ -30,7 +32,8 @@ run_single_network <- function(seed,
                                objective_type = "squared",
                                k_constraint = FALSE,
                                gamma_bar = 10,
-                               box_constraints = TRUE) {
+                               box_constraints = TRUE,
+                               refinement = TRUE) {
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
   objective_type <- validate_objective_type(objective_type)
@@ -51,7 +54,7 @@ run_single_network <- function(seed,
   }
 
   epsilon_clusters <- cluster_epsilon_net(W)$clusters
-  spectral_clusters <- cluster_spectral(
+  spectral_clusters <- if (n <= 2L) seq_len(n) else cluster_spectral(
     W,
     num_clusters = max(2L, floor(n / 3)),
     normalized = TRUE,
@@ -85,7 +88,8 @@ run_single_network <- function(seed,
       objective_type = objective_type,
       k_constraint = k_constraint,
       gamma_bar = gamma_bar,
-      box_constraints = box_constraints
+      box_constraints = box_constraints,
+      refinement = refinement
     )
 
     objective_minimax[i] <- compute_causal_clustering_objective(
@@ -146,6 +150,8 @@ run_single_network <- function(seed,
 #' @param gamma_bar Upper cluster-size multiplier used when `k_constraint = TRUE`.
 #' @param box_constraints Logical; whether to include optional box constraints.
 #'
+#' @param refinement Whether to apply greedy refinement to each selected causal partition.
+#'
 #' @return A nested list of simulation results.
 #' @export
 simulate_network_grid <- function(params_sim_networks,
@@ -154,7 +160,8 @@ simulate_network_grid <- function(params_sim_networks,
                                   objective_type = "squared",
                                   k_constraint = FALSE,
                                   gamma_bar = 10,
-                                  box_constraints = TRUE) {
+                                  box_constraints = TRUE,
+                                  refinement = TRUE) {
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
   objective_type <- validate_objective_type(objective_type)
@@ -164,7 +171,7 @@ simulate_network_grid <- function(params_sim_networks,
   xi_seq <- params_sim_networks$xi_seq
   n_sim <- params_sim_networks$n_sim
   neighb <- if (!is.null(params_sim_networks$neighb)) params_sim_networks$neighb else 2
-  min_k <- if (!is.null(params_sim_networks$min_k)) params_sim_networks$min_k else 2
+  min_k <- params_sim_networks$min_k
   max_k <- params_sim_networks$max_k
 
   grid <- expand.grid(sample_size = n_values, network = graph_types, stringsAsFactors = FALSE)
@@ -182,14 +189,15 @@ simulate_network_grid <- function(params_sim_networks,
         seed = i,
         parameters_graph = parameters_graph,
         xi_seq = xi_seq,
-        min_k = min_k,
-        max_k = if (is.null(max_k)) floor(parameters_graph$n / 2) else max_k,
+        min_k = if (is.null(min_k)) min(2L, parameters_graph$n) else min_k,
+        max_k = max_k,
         engine = engine,
         methods = methods,
         objective_type = objective_type,
         k_constraint = k_constraint,
         gamma_bar = gamma_bar,
-        box_constraints = box_constraints
+        box_constraints = box_constraints,
+        refinement = refinement
       )
     })
   }

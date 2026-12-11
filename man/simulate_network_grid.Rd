@@ -11,7 +11,8 @@ simulate_network_grid(
   objective_type = "squared",
   k_constraint = FALSE,
   gamma_bar = 10,
-  box_constraints = TRUE
+  box_constraints = TRUE,
+  refinement = TRUE
 )
 }
 \arguments{
@@ -29,6 +30,8 @@ simulate_network_grid(
 \item{gamma_bar}{Upper cluster-size multiplier used when \code{k_constraint = TRUE}.}
 
 \item{box_constraints}{Logical; whether to include optional box constraints.}
+
+\item{refinement}{Whether to apply greedy refinement to each selected causal partition.}
 }
 \value{
 A nested list of simulation results.

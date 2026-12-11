@@ -110,7 +110,7 @@ fit$components
 head(fit$clusters)
 ```
 
-The entry `selected_k` is the number of clusters selected by the algorithm. The entry `selected_method` records which discretization method was selected after rounding the relaxation and evaluating the realized objective.
+The default greedy refinement moves units between neighboring clusters and merges adjacent clusters when an edit reduces the objective. The entry `selected_k` gives the final number of clusters. The entry `selected_method` identifies the rounding method that supplied the starting partition. Inspect `fit$refinement$trace` for the accepted edits, or pass `refinement = FALSE` to return the rounded design.
 
 ## Objective components
 
@@ -154,7 +154,7 @@ all.equal(objective, components$variance + components$bias^2)
 
 The calibration parameter `xi` controls the relative weight on the variance component. Larger values of `xi` place more weight on variance; smaller values place more weight on spillover-bias reduction.
 
-If the calibration is uncertain, pass a grid or range. The same public function automatically uses the endpoint-regret algorithm.
+If the calibration is uncertain, pass a grid or range. The same public function uses the endpoint-regret algorithm and refines its selected partition using that criterion.
 
 ```{r, eval = FALSE}
 fit_grid <- causal_clustering_algorithm(
@@ -232,7 +232,7 @@ fit_k <- causal_clustering_algorithm(
 )
 ```
 
-With `k_constraint = FALSE`, the algorithm solves one relaxation and rounds it over the candidate K grid. With `k_constraint = TRUE`, it solves a K-specific SDP relaxation for each candidate K and can impose additional cluster-size and box constraints.
+For a scalar calibration, `k_constraint = FALSE` shares one SDP across K. Setting it to `TRUE` imposes size bounds in a separate SDP for each K. The independent `box_constraints` switch adds `X_ij >= 0` for every `i < j` and defaults to `TRUE` in both modes.
 
 ## Spectral approximation
 

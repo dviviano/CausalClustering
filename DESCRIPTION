@@ -1,6 +1,6 @@
 Package: CausalClustering
 Title: Causal Clustering Tools for Network Experiments
-Version: 0.1.0
+Version: 0.1.1
 Authors@R: c(
     person("Davide", "Viviano", role = "aut"),
     person("Lihua", "Lei", role = "aut"),
@@ -12,8 +12,8 @@ Authors@R: c(
     )
 Description: Implements causal clustering tools for network experiments,
     including simulation routines, baseline clustering methods, a
-    spectral-relaxation approach to causal clustering, evaluation helpers, and
-    plotting utilities.
+    semidefinite relaxation, greedy refinement of rounded partitions,
+    evaluation helpers, and plotting utilities.
 License: file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
@@ -21,7 +21,9 @@ Imports:
     igraph
 Suggests:
     ggplot2,
+    gurobi,
     Matrix,
+    reticulate,
     sdpt3r,
     testthat (>= 3.0.0),
     knitr,

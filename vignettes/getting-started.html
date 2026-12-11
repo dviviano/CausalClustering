@@ -48,7 +48,6 @@ overflow: visible;
 }
 </style>
 <style type="text/css" data-origin="pandoc">
-html { -webkit-text-size-adjust: 100%; }
 pre > code.sourceCode { white-space: pre; position: relative; }
 pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
 pre > code.sourceCode > span:empty { height: 1.2em; }
@@ -423,10 +422,13 @@ value.</p>
 <span id="cb7-4"><a href="#cb7-4" tabindex="-1"></a>fit<span class="sc">$</span>objective</span>
 <span id="cb7-5"><a href="#cb7-5" tabindex="-1"></a>fit<span class="sc">$</span>components</span>
 <span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a><span class="fu">head</span>(fit<span class="sc">$</span>clusters)</span></code></pre></div>
-<p>The entry <code>selected_k</code> is the number of clusters selected
-by the algorithm. The entry <code>selected_method</code> records which
-discretization method was selected after rounding the relaxation and
-evaluating the realized objective.</p>
+<p>The default greedy refinement moves units between neighboring
+clusters and merges adjacent clusters when an edit reduces the
+objective. The entry <code>selected_k</code> gives the final number of
+clusters. The entry <code>selected_method</code> identifies the rounding
+method that supplied the starting partition. Inspect
+<code>fit$refinement$trace</code> for the accepted edits, or pass
+<code>refinement = FALSE</code> to return the rounded design.</p>
 </div>
 <div id="objective-components" class="section level2">
 <h2>Objective components</h2>
@@ -468,7 +470,8 @@ weight on the variance component. Larger values of <code>xi</code> place
 more weight on variance; smaller values place more weight on
 spillover-bias reduction.</p>
 <p>If the calibration is uncertain, pass a grid or range. The same
-public function automatically uses the endpoint-regret algorithm.</p>
+public function uses the endpoint-regret algorithm and refines its
+selected partition using that criterion.</p>
 <div class="sourceCode" id="cb10"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" tabindex="-1"></a>fit_grid <span class="ot">&lt;-</span> <span class="fu">causal_clustering_algorithm</span>(</span>
 <span id="cb10-2"><a href="#cb10-2" tabindex="-1"></a>  <span class="at">W =</span> W,</span>
 <span id="cb10-3"><a href="#cb10-3" tabindex="-1"></a>  <span class="at">xi_grid =</span> <span class="fu">c</span>(<span class="fl">0.2</span>, <span class="fl">0.5</span>, <span class="dv">1</span>, <span class="dv">2</span>),</span>
@@ -530,11 +533,11 @@ relaxation is solved.</p>
 <span id="cb15-10"><a href="#cb15-10" tabindex="-1"></a>  <span class="at">methods =</span> <span class="fu">available_discretization_methods</span>(),</span>
 <span id="cb15-11"><a href="#cb15-11" tabindex="-1"></a>  <span class="at">seed =</span> <span class="dv">123</span></span>
 <span id="cb15-12"><a href="#cb15-12" tabindex="-1"></a>)</span></code></pre></div>
-<p>With <code>k_constraint = FALSE</code>, the algorithm solves one
-relaxation and rounds it over the candidate K grid. With
-<code>k_constraint = TRUE</code>, it solves a K-specific SDP relaxation
-for each candidate K and can impose additional cluster-size and box
-constraints.</p>
+<p>For a scalar calibration, <code>k_constraint = FALSE</code> shares
+one SDP across K. Setting it to <code>TRUE</code> imposes size bounds in
+a separate SDP for each K. The independent <code>box_constraints</code>
+switch adds <code>X_ij &gt;= 0</code> for every <code>i &lt; j</code>
+and defaults to <code>TRUE</code> in both modes.</p>
 </div>
 <div id="spectral-approximation" class="section level2">
 <h2>Spectral approximation</h2>

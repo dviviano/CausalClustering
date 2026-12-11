@@ -9,7 +9,8 @@ sdp_regret_relaxation(
   xi_lower,
   xi_upper,
   lower_bound_lower,
-  lower_bound_upper
+  lower_bound_upper,
+  box_constraints = TRUE
 )
 }
 \arguments{
@@ -22,6 +23,8 @@ sdp_regret_relaxation(
 \item{lower_bound_lower}{SDP lower bound at \code{xi_lower}.}
 
 \item{lower_bound_upper}{SDP lower bound at \code{xi_upper}.}
+
+\item{box_constraints}{Whether to impose \code{X_ij >= 0} for every \code{i < j}.}
 }
 \value{
 An SDPT3 solution object with entries \code{X_matrix} and \code{rho}.

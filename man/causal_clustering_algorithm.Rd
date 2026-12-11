@@ -12,8 +12,8 @@ causal_clustering_algorithm(
   xi_range = NULL,
   calibration_grid = NULL,
   calibration_range = NULL,
-  min_k = 2,
-  max_k = floor(nrow(W)/2),
+  min_k = min(2L, nrow(W)),
+  max_k = max(min(2L, nrow(W)), floor(nrow(W)/2)),
   n_eig = NULL,
   seed = NULL,
   engine = c("sdp", "spectral"),
@@ -25,7 +25,8 @@ causal_clustering_algorithm(
   box_constraints = TRUE,
   try_sign_flip = TRUE,
   keep_search_matrices = FALSE,
-  keep_sdp_solutions = FALSE
+  keep_sdp_solutions = FALSE,
+  refinement = TRUE
 )
 }
 \arguments{
@@ -69,8 +70,8 @@ filters rounded candidates by the cluster-size constraint.}
 
 \item{gamma_bar}{Upper cluster-size multiplier used by optional constraints or filtering.}
 
-\item{box_constraints}{Logical; whether to impose optional \verb{0 <= X_ij <= 1}
-constraints when Algorithm 1 is run with \code{k_constraint = TRUE}.}
+\item{box_constraints}{Whether to impose \code{X_ij >= 0} for every \code{i < j} in
+each SDP, independently of \code{k_constraint}. Applies to scalar and range inputs.}
 
 \item{try_sign_flip}{Whether to try rounding both X and -X.}
 
@@ -78,6 +79,10 @@ constraints when Algorithm 1 is run with \code{k_constraint = TRUE}.}
 Algorithm 1 results.}
 
 \item{keep_sdp_solutions}{Logical; if \code{TRUE}, keep raw SDP solution objects.}
+
+\item{refinement}{Apply greedy refinement to the selected rounded partition.
+The default is \code{TRUE}. With \code{FALSE}, return the original rounded fit.
+For a calibration range, each accepted edit reduces worst endpoint regret.}
 }
 \value{
 A list. For scalar calibrations it contains the Algorithm 1 output,
@@ -93,4 +98,15 @@ calibration input. A scalar \code{xi} or scalar \code{calibration} calls Algorit
 for a fixed calibration. A grid or range of \code{xi} or \code{calibration} values
 calls Algorithm 2 and uses only the endpoint range for the endpoint-regret
 criterion.
+}
+\details{
+The K grid and any cluster-size cap apply throughout refinement.
+The rounding method, index and per-K diagnostics identify the starting
+partition. With refinement enabled, \code{refinement} records its labels, K,
+objective and the edit trace. The selected K and objective describe the
+final partition. See \code{\link[=refine_causal_clustering_greedy]{refine_causal_clustering_greedy()}}.
+For a range, trace losses are on the endpoint-regret scale.
+For a refined scalar-calibration SDP fit, attaining zero loss proves
+optimality and gives \code{Gamma_n = 1}. A positive loss below the numerical
+SDP bound gives an unavailable ratio. The raw SDP values are retained.
 }

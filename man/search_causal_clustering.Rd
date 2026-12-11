@@ -7,8 +7,8 @@
 search_causal_clustering(
   W,
   xi = 0,
-  min_k = 2,
-  max_k = floor(nrow(W)/2),
+  min_k = min(2L, nrow(W)),
+  max_k = max(min(2L, nrow(W)), floor(nrow(W)/2)),
   n_eig = NULL,
   seed = NULL,
   engine = c("sdp", "spectral"),
@@ -19,7 +19,8 @@ search_causal_clustering(
   gamma_bar = 10,
   box_constraints = TRUE,
   try_sign_flip = TRUE,
-  keep_sdp_solutions = FALSE
+  keep_sdp_solutions = FALSE,
+  refinement = TRUE
 )
 }
 \arguments{
@@ -47,11 +48,15 @@ search_causal_clustering(
 
 \item{gamma_bar}{Cluster-size constant for optional constraints.}
 
-\item{box_constraints}{Whether to impose \verb{0 <= X_ij <= 1} in the K-specific SDP.}
+\item{box_constraints}{Whether to impose \code{X_ij >= 0} for every \code{i < j} in
+the SDP, independently of \code{k_constraint}.}
 
 \item{try_sign_flip}{Whether to try rounding both X and -X. This is useful when comparing multiple discretizations after a relaxation step.}
 
 \item{keep_sdp_solutions}{Whether to return full SDP objects.}
+
+\item{refinement}{Apply greedy refinement to the selected rounded partition.
+The default is \code{TRUE}. With \code{FALSE}, return the original rounded fit.}
 }
 \value{
 List containing the selected clustering, candidate objectives, SDP
@@ -60,6 +65,16 @@ lower bounds, and \code{Gamma_n} when available.
 \description{
 Implements Algorithm 1 for a fixed value of \code{xi}. With
 \code{k_constraint = FALSE}, the relaxation is solved once and rounded over the
-K grid. With \code{k_constraint = TRUE}, a separate K-specific SDP with optional
-constraints is solved for every K.
+K grid. With \code{k_constraint = TRUE}, a separate SDP imposes the size bounds
+for each K. Either mode can impose off-diagonal nonnegativity.
+}
+\details{
+The K grid and any cluster-size cap apply throughout refinement.
+The rounding method, index and per-K diagnostics identify the starting
+partition. With refinement enabled, \code{refinement} records its labels, K,
+objective and the edit trace. The selected K and objective describe the
+final partition. See \code{\link[=refine_causal_clustering_greedy]{refine_causal_clustering_greedy()}}.
+For a refined scalar-calibration SDP fit, attaining zero loss proves
+optimality and gives \code{Gamma_n = 1}. A positive loss below the numerical
+SDP bound gives an unavailable ratio. The raw SDP values are retained.
 }
