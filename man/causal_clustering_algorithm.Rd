@@ -26,7 +26,10 @@ causal_clustering_algorithm(
   try_sign_flip = TRUE,
   keep_search_matrices = FALSE,
   keep_sdp_solutions = FALSE,
-  refinement = TRUE
+  refinement = TRUE,
+  estimator = "IPW",
+  partitions = NULL,
+  lower_bounds = NULL
 )
 }
 \arguments{
@@ -36,7 +39,9 @@ causal_clustering_algorithm(
 
 \item{calibration}{Optional scalar or grid of \code{lambda * phibar_n^2 / psibar} values.}
 
-\item{xi_grid}{Optional positive grid of \code{xi} values.}
+\item{xi_grid}{Optional positive grid of \code{xi} values. For difference in
+means, supply this alone for a grid of targets, or alongside a target
+calibration to choose the IPW source weights used to generate candidates.}
 
 \item{xi_range}{Optional length-two positive range of \code{xi} values.}
 
@@ -54,7 +59,7 @@ the number of eigenvectors equals the candidate K.}
 \item{seed}{Optional seed used by k-means rounding.}
 
 \item{engine}{Optimization engine. Use \code{"sdp"} for the semidefinite relaxation and
-\code{"spectral"} for a spectral heuristic. Calibration grids/ranges require \code{"sdp"}.}
+\code{"spectral"} for a spectral heuristic. IPW calibration grids/ranges require \code{"sdp"}.}
 
 \item{methods}{Character vector of rounding/discretization methods. See
 \code{\link[=available_discretization_methods]{available_discretization_methods()}}. All requested methods are run and
@@ -80,27 +85,42 @@ Algorithm 1 results.}
 
 \item{keep_sdp_solutions}{Logical; if \code{TRUE}, keep raw SDP solution objects.}
 
-\item{refinement}{Apply greedy refinement to the selected rounded partition.
-The default is \code{TRUE}. With \code{FALSE}, return the original rounded fit.
-For a calibration range, each accepted edit reduces worst endpoint regret.}
+\item{refinement}{Apply greedy refinement by default. For IPW this refines
+the selected rounding. For difference in means it refines the IPW rounding
+at every source weight and starting K before comparing candidates. With
+\code{FALSE}, generated candidates are scored directly after rounding.}
+
+\item{estimator}{Design loss to minimize, either \code{"IPW"} (default) or
+\code{"difference in means"} (standardized difference in means).}
+
+\item{partitions}{Optional difference-in-means candidate library in network
+row order. Supply a label vector, a matrix with one partition per column,
+or a list of label vectors. Supplied designs are scored as given. With a
+supplied library the default upper bound on K is the number of units.}
+
+\item{lower_bounds}{Optional certified IPW bounds for the difference-in-means
+approximation ratio. See \code{\link[=causal_clustering_difference_in_means]{causal_clustering_difference_in_means()}}.}
 }
 \value{
-A list. For scalar calibrations it contains the Algorithm 1 output,
+A list. For IPW scalar calibrations it contains the Algorithm 1 output,
 including \code{clusters}, \code{selected_k}, \code{selected_method}, \code{objective},
-\code{components}, SDP lower bounds, and \code{Gamma_n} when available. For grids or
+\code{components}, SDP lower bounds, and \code{Gamma_n} when available. For IPW grids or
 ranges it contains the Algorithm 2 output, including \code{clusters},
 \code{selected_k}, \code{selected_method}, endpoint lower bounds, endpoint regret
-values, and objective components.
+values, and objective components. For difference in means, \code{clusters} is
+a label vector for one target or a matrix with one column per target.
+\code{selected_k}, \code{objective}, \code{components} and \code{Gamma_n} follow target
+order. The full \code{selected}, \code{candidates} and \code{lower_by_k} tables are
+as in \code{\link[=causal_clustering_difference_in_means]{causal_clustering_difference_in_means()}}.
 }
 \description{
-Unified interface for the causal clustering algorithms. Supply exactly one
-calibration input. A scalar \code{xi} or scalar \code{calibration} calls Algorithm 1
-for a fixed calibration. A grid or range of \code{xi} or \code{calibration} values
-calls Algorithm 2 and uses only the endpoint range for the endpoint-regret
-criterion.
+With the default IPW estimator, a scalar calibration calls Algorithm 1.
+A grid or range calls Algorithm 2 for one design minimizing endpoint regret.
+For the standardized difference in means, Appendix C.5.1 selects a design
+separately at each positive target weight over a common library of IPW partitions.
 }
 \details{
-The K grid and any cluster-size cap apply throughout refinement.
+For IPW, the K grid and any cluster-size cap apply throughout refinement.
 The rounding method, index and per-K diagnostics identify the starting
 partition. With refinement enabled, \code{refinement} records its labels, K,
 objective and the edit trace. The selected K and objective describe the
@@ -109,4 +129,9 @@ For a range, trace losses are on the endpoint-regret scale.
 For a refined scalar-calibration SDP fit, attaining zero loss proves
 optimality and gives \code{Gamma_n = 1}. A positive loss below the numerical
 SDP bound gives an unavailable ratio. The raw SDP values are retained.
+
+Difference in means requires at least two clusters. Each target minimizes
+squared bias plus \code{xi} times the exact worst-case difference-in-means
+variance over the candidate library. A range supplies its two endpoints
+as separate targets. The default source weights are the target weights.
 }

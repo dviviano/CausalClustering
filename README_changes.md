@@ -2,6 +2,20 @@
 
 This log tracks changes in `with_modification_CausalClustering-github_Dec` relative to the sibling `CausalClustering-github_Dec` source. Add future entries above the existing ones.
 
+## 2026-12-12 — Estimator selection in the main function (0.1.3)
+
+`causal_clustering_algorithm()` accepts `estimator = "IPW"` by default and `estimator = "difference in means"` for the Appendix C.5.1 design. The latter chooses a partition at each target weight. It can generate IPW candidates or score supplied partitions.
+
+With this package installed, the following command checks unit memberships and losses across the full calibration grid. At the four study calibrations it also replays the public IPW function with the archived SDP matrices and compares omitted and explicit estimator arguments.
+
+```sh
+Rscript --vanilla tools/check-four-application-estimators.R ../five_applications 8
+```
+
+## 2026-12-12 — Standardized difference in means (0.1.2)
+
+The new `causal_clustering_difference_in_means()` function implements Section C.5.1. It can generate refined Algorithm 1 partitions or reuse a saved library, evaluate several target weights, and incorporate certified IPW lower bounds.
+
 ## 2026-12-11 — Default greedy refinement (0.1.1)
 
 After rounding, the scalar and endpoint-regret algorithms apply the empirical move-and-merge search. Pass `refinement = FALSE` to recover the original rounded fit. The same option is available in the simulation functions. The algorithm respects fixed K and size caps and returns the starting partition and edit trace. A one-unit SDP uses its exact primal and dual solution.

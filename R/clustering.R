@@ -1571,16 +1571,17 @@ causal_clustering_algorithm2 <- function(W,
 #' Causal clustering algorithm
 #'
 #' @description
-#' Unified interface for the causal clustering algorithms. Supply exactly one
-#' calibration input. A scalar `xi` or scalar `calibration` calls Algorithm 1
-#' for a fixed calibration. A grid or range of `xi` or `calibration` values
-#' calls Algorithm 2 and uses only the endpoint range for the endpoint-regret
-#' criterion.
+#' With the default IPW estimator, a scalar calibration calls Algorithm 1.
+#' A grid or range calls Algorithm 2 for one design minimizing endpoint regret.
+#' For the standardized difference in means, Appendix C.5.1 selects a design
+#' separately at each positive target weight over a common library of IPW partitions.
 #'
 #' @param W Symmetric binary adjacency matrix.
 #' @param xi Optional scalar or grid of `xi = (lambda * phibar_n^2 / psibar)^(-1)` values.
 #' @param calibration Optional scalar or grid of `lambda * phibar_n^2 / psibar` values.
-#' @param xi_grid Optional positive grid of `xi` values.
+#' @param xi_grid Optional positive grid of `xi` values. For difference in
+#'   means, supply this alone for a grid of targets, or alongside a target
+#'   calibration to choose the IPW source weights used to generate candidates.
 #' @param xi_range Optional length-two positive range of `xi` values.
 #' @param calibration_grid Optional positive grid of `lambda * phibar_n^2 / psibar` values.
 #' @param calibration_range Optional length-two positive range of `lambda * phibar_n^2 / psibar` values.
@@ -1590,7 +1591,7 @@ causal_clustering_algorithm2 <- function(W,
 #'   the number of eigenvectors equals the candidate K.
 #' @param seed Optional seed used by k-means rounding.
 #' @param engine Optimization engine. Use `"sdp"` for the semidefinite relaxation and
-#'   `"spectral"` for a spectral heuristic. Calibration grids/ranges require `"sdp"`.
+#'   `"spectral"` for a spectral heuristic. IPW calibration grids/ranges require `"sdp"`.
 #' @param methods Character vector of rounding/discretization methods. See
 #'   [available_discretization_methods()]. All requested methods are run and
 #'   the rounded candidate with the smallest realized objective is selected.
@@ -1607,10 +1608,19 @@ causal_clustering_algorithm2 <- function(W,
 #'   Algorithm 1 results.
 #' @param keep_sdp_solutions Logical; if `TRUE`, keep raw SDP solution objects.
 #'
-#' @param refinement Apply greedy refinement to the selected rounded partition.
-#'   The default is `TRUE`. With `FALSE`, return the original rounded fit.
-#'   For a calibration range, each accepted edit reduces worst endpoint regret.
-#' @details The K grid and any cluster-size cap apply throughout refinement.
+#' @param refinement Apply greedy refinement by default. For IPW this refines
+#'   the selected rounding. For difference in means it refines the IPW rounding
+#'   at every source weight and starting K before comparing candidates. With
+#'   `FALSE`, generated candidates are scored directly after rounding.
+#' @param estimator Design loss to minimize, either `"IPW"` (default) or
+#'   `"difference in means"` (standardized difference in means).
+#' @param partitions Optional difference-in-means candidate library in network
+#'   row order. Supply a label vector, a matrix with one partition per column,
+#'   or a list of label vectors. Supplied designs are scored as given. With a
+#'   supplied library the default upper bound on K is the number of units.
+#' @param lower_bounds Optional certified IPW bounds for the difference-in-means
+#'   approximation ratio. See [causal_clustering_difference_in_means()].
+#' @details For IPW, the K grid and any cluster-size cap apply throughout refinement.
 #'   The rounding method, index and per-K diagnostics identify the starting
 #'   partition. With refinement enabled, `refinement` records its labels, K,
 #'   objective and the edit trace. The selected K and objective describe the
@@ -1619,12 +1629,21 @@ causal_clustering_algorithm2 <- function(W,
 #'   For a refined scalar-calibration SDP fit, attaining zero loss proves
 #'   optimality and gives `Gamma_n = 1`. A positive loss below the numerical
 #'   SDP bound gives an unavailable ratio. The raw SDP values are retained.
-#' @return A list. For scalar calibrations it contains the Algorithm 1 output,
+#'
+#'   Difference in means requires at least two clusters. Each target minimizes
+#'   squared bias plus `xi` times the exact worst-case difference-in-means
+#'   variance over the candidate library. A range supplies its two endpoints
+#'   as separate targets. The default source weights are the target weights.
+#' @return A list. For IPW scalar calibrations it contains the Algorithm 1 output,
 #'   including `clusters`, `selected_k`, `selected_method`, `objective`,
-#'   `components`, SDP lower bounds, and `Gamma_n` when available. For grids or
+#'   `components`, SDP lower bounds, and `Gamma_n` when available. For IPW grids or
 #'   ranges it contains the Algorithm 2 output, including `clusters`,
 #'   `selected_k`, `selected_method`, endpoint lower bounds, endpoint regret
-#'   values, and objective components.
+#'   values, and objective components. For difference in means, `clusters` is
+#'   a label vector for one target or a matrix with one column per target.
+#'   `selected_k`, `objective`, `components` and `Gamma_n` follow target
+#'   order. The full `selected`, `candidates` and `lower_by_k` tables are
+#'   as in [causal_clustering_difference_in_means()].
 #' @export
 causal_clustering_algorithm <- function(W,
                                         xi = NULL,
@@ -1647,20 +1666,24 @@ causal_clustering_algorithm <- function(W,
                                         try_sign_flip = TRUE,
                                         keep_search_matrices = FALSE,
                                         keep_sdp_solutions = FALSE,
-                                        refinement = TRUE) {
+                                        refinement = TRUE,
+                                        estimator = "IPW",
+                                        partitions = NULL,
+                                        lower_bounds = NULL) {
   W <- validate_adjacency_matrix(W, binary = TRUE)
+  estimator <- match.arg(estimator, c("IPW", "difference in means"))
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
   objective_type <- validate_objective_type(objective_type)
 
-  supplied <- c(
-    xi = !is.null(xi),
-    calibration = !is.null(calibration),
-    xi_grid = !is.null(xi_grid),
-    xi_range = !is.null(xi_range),
-    calibration_grid = !is.null(calibration_grid),
-    calibration_range = !is.null(calibration_range)
-  )
+  inputs <- list(xi = xi, calibration = calibration, xi_grid = xi_grid, xi_range = xi_range,
+                 calibration_grid = calibration_grid, calibration_range = calibration_range)
+  supplied <- !vapply(inputs, is.null, logical(1L))
+  source_grid <- NULL
+  if (estimator == "difference in means" && supplied["xi_grid"] && sum(supplied) > 1L) {
+    source_grid <- xi_grid
+    supplied["xi_grid"] <- FALSE
+  }
 
   if (sum(supplied) != 1L) {
     stop(
@@ -1668,6 +1691,48 @@ causal_clustering_algorithm <- function(W,
       "`calibration_grid`, or `calibration_range`.",
       call. = FALSE
     )
+  }
+
+  if (estimator == "difference in means") {
+    name <- names(inputs)[supplied]
+    target <- validate_positive_grid(inputs[[name]], name)
+    if (endsWith(name, "_range") && length(target) != 2L) {
+      stop("`", name, "` must be length two.", call. = FALSE)
+    }
+    if (startsWith(name, "calibration")) target <- 1 / target
+    if (is.null(source_grid)) {
+      source_grid <- target
+    } else if (!is.null(partitions)) {
+      stop("Separate source weights apply only when generating candidates.", call. = FALSE)
+    }
+    if (missing(max_k) && !is.null(partitions)) max_k <- nrow(W)
+    fit <- causal_clustering_difference_in_means(
+      W, xi = target, xi_grid = source_grid, partitions = partitions,
+      min_k = min_k, max_k = max_k, k_constraint = k_constraint, gamma_bar = gamma_bar,
+      lower_bounds = lower_bounds, seed = seed, methods = methods, n_eig = n_eig,
+      box_constraints = box_constraints, try_sign_flip = try_sign_flip, engine = engine,
+      refinement = refinement, include_bernoulli = include_bernoulli,
+      keep_search_matrices = keep_search_matrices, keep_sdp_solutions = keep_sdp_solutions
+    )
+    fit$estimator <- estimator
+    fit$xi <- target
+    fit$selected_k <- as.integer(fit$selected$K)
+    fit$objective <- fit$selected$objective
+    fit$Gamma_n <- fit$selected$Gamma
+    sizes <- lapply(seq_along(target), function(j) {
+      counts <- tabulate(fit$clusters[, j])
+      stats::setNames(counts, seq_along(counts))
+    })
+    if (length(target) == 1L) {
+      fit$clusters <- fit$clusters[, 1L]
+      sizes <- sizes[[1L]]
+    }
+    fit$components <- list(variance = fit$selected$variance, bias = fit$selected$bias,
+                           num_clusters = fit$selected_k, cluster_sizes = sizes)
+    return(fit)
+  }
+  if (!is.null(partitions) || !is.null(lower_bounds)) {
+    stop("`partitions` and `lower_bounds` require estimator = 'difference in means'.", call. = FALSE)
   }
 
   fixed_call <- function(xi_value = NULL, calibration_value = NULL) {

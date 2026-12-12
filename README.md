@@ -92,7 +92,7 @@ The returned object contains the selected clustering, the selected number of clu
 
 ## Greedy refinement
 
-By default, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
+With the default IPW estimator, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
 
 ```r
 fit <- causal_clustering_algorithm(W, xi = 1, seed = 123)
@@ -176,20 +176,20 @@ all.equal(objective, components$variance + components$bias^2)
 
 ### `causal_clustering_algorithm()`
 
-Main user-facing function. It accepts either a single calibration value or a calibration grid/range. With a scalar calibration, it runs the fixed-calibration algorithm. With a grid or range, it runs the endpoint-regret algorithm.
+The default `estimator = "IPW"` runs the fixed-calibration algorithm at a scalar weight and the endpoint-regret algorithm over a grid or range. Set `estimator = "difference in means"` to select a partition separately at each target weight using Appendix C.5.1.
 
 | Argument group | Inputs |
 |---|---|
 | Network | `W`, a numeric square adjacency matrix. Nonzero entries define the binary adjacency support. The diagonal is set to zero internally, and nonsymmetric input is symmetrized. |
-| Calibration | Exactly one of `xi`, `calibration`, `xi_grid`, `xi_range`, `calibration_grid`, or `calibration_range`. |
+| Calibration | Supply a target using `xi`, `calibration`, `xi_grid`, `xi_range`, `calibration_grid`, or `calibration_range`. For difference in means, an additional `xi_grid` alongside the target specifies source weights for generating IPW candidates. |
 | Search range | `min_k`, `max_k`, and optionally `n_eig`. These define the candidate number of clusters and the embedding dimension used for rounding. |
 | Engine | `engine = "sdp"` for the semidefinite relaxation, or `engine = "spectral"` for a lightweight scalar-calibration heuristic. |
 | Rounding | `methods`, usually from `available_discretization_methods()`. Requested methods are tried and the rounded candidate with the smallest realized objective is selected. |
-| Refinement | `refinement = TRUE` (the default) applies greedy refinement once to the selected rounded partition. Set `refinement = FALSE` to return that rounded partition directly. |
+| Refinement | `refinement = TRUE` (the default) refines the selected IPW rounding, or each IPW candidate for difference in means. Set `refinement = FALSE` to use the original roundings. |
 | Optional constraints | `k_constraint`, `gamma_bar`, and `box_constraints`. These control optional size and box constraints for the SDP engine. |
 | Reproducibility and storage | `seed`, `try_sign_flip`, `keep_search_matrices`, and `keep_sdp_solutions`. |
 
-Main outputs:
+Main IPW outputs:
 
 | Output | Meaning |
 |---|---|
@@ -203,6 +203,10 @@ Main outputs:
 | `certificate_valid` | Whether the approximation certificate is available and valid for the call. |
 | `sdp_lower_bound` or `endpoint_lower_bounds` | SDP lower bound diagnostics, when available. |
 | `search_result`, `solutions`, `rho_values` | Rounding candidates and their scores before greedy refinement. |
+
+### `causal_clustering_difference_in_means()`
+
+Use `causal_clustering_algorithm(W, xi = 1, estimator = "difference in means", xi_grid = c(0.5, 1, 2), seed = 123)`. By default, it refines the IPW candidates at each source weight and scores them by squared bias plus the target `xi` times the worst-case difference-in-means variance. Supply `partitions` to score existing designs in network row order. The main function returns the winning labels in `clusters` and the loss in `objective`, with one column of labels per target for a grid. The dedicated `causal_clustering_difference_in_means()` function also returns the labels as a matrix for a single target.
 
 ### `clustering_objective_components()`
 
