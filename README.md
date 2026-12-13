@@ -92,7 +92,7 @@ The returned object contains the selected clustering, the selected number of clu
 
 ## Greedy refinement
 
-With the default IPW estimator, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
+Under ordinary cluster randomization with the default IPW estimator, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
 
 ```r
 fit <- causal_clustering_algorithm(W, xi = 1, seed = 123)
@@ -104,11 +104,11 @@ fit$refinement$trace
 
 The final partition respects the requested K range and any active cluster-size cap. Setting `min_k = max_k` allows unit moves at fixed K. An explicitly included Bernoulli candidate can have K equal to the number of units. With a scalar calibration, the trace reports loss and gains on the paper's scale of `n * fit$objective`. With a calibration range it reports endpoint regret.
 
-To refine an existing assignment, call `refine_causal_clustering_greedy(W, clusters, xi)`. In the four applications, use one call per Chinese region at each calibration. For Kenya, Peru and India, first round the separate component SDPs with `refinement = FALSE`, give each component its own cluster IDs, then call the helper once on the entire study network.
+To refine an existing assignment, call `refine_causal_clustering_greedy(W, clusters, xi)`.
 
 ## Calibration grids
 
-When the calibration value is uncertain, pass a grid or range instead of a single scalar. The unified function then uses the endpoint-regret version of the algorithm.
+With the default cluster design and IPW estimator, a grid with multiple weights or a two-endpoint range returns one partition minimizing worst-case endpoint regret. Under saturation, the same grid supplies one target per weight. [Saturation designs](#saturation-designs-appendix-c3)
 
 ```r
 fit_grid <- causal_clustering_algorithm(
@@ -138,7 +138,7 @@ xi = 1 / calibration.
 
 ## Objective components
 
-For a clustering `clusters`, the package evaluates the design objective
+For ordinary IPW cluster randomization, the package evaluates the design objective of a partition `clusters` as
 
 ```text
 xi * variance + bias^2,
@@ -176,12 +176,14 @@ all.equal(objective, components$variance + components$bias^2)
 
 ### `causal_clustering_algorithm()`
 
-The default `estimator = "IPW"` runs the fixed-calibration algorithm at a scalar weight and the endpoint-regret algorithm over a grid or range. Set `estimator = "difference in means"` to select a partition separately at each target weight using Appendix C.5.1.
+With the default `design = "cluster"`, `estimator = "IPW"` runs the fixed-calibration algorithm at a scalar weight and the endpoint-regret algorithm over a grid or range. Set `estimator = "difference in means"` to select a partition separately at each target weight using Appendix C.5.1.
 
 | Argument group | Inputs |
 |---|---|
 | Network | `W`, a numeric square adjacency matrix. Nonzero entries define the binary adjacency support. The diagonal is set to zero internally, and nonsymmetric input is symmetrized. |
-| Calibration | Supply a target using `xi`, `calibration`, `xi_grid`, `xi_range`, `calibration_grid`, or `calibration_range`. For difference in means, an additional `xi_grid` alongside the target specifies source weights for generating IPW candidates. |
+| Assignment design | `design = "cluster"` (default) randomizes whole clusters. Set `design = "saturation"` for within-cluster randomization with the marginal IPW estimator. |
+| Saturation parameters | Supply both `p`, the marginal probability of treatment (`0 < p < 1`), and `rho`, the correlation between assignments of two distinct units in the same cluster (`0 <= rho <= 1`). |
+| Calibration | Supply a target using `xi`, `calibration`, `xi_grid`, `xi_range`, `calibration_grid`, or `calibration_range`. For difference in means or saturation, an additional `xi_grid` alongside the target specifies the ordinary IPW source weights. |
 | Search range | `min_k`, `max_k`, and optionally `n_eig`. These define the candidate number of clusters and the embedding dimension used for rounding. |
 | Engine | `engine = "sdp"` for the semidefinite relaxation, or `engine = "spectral"` for a lightweight scalar-calibration heuristic. |
 | Rounding | `methods`, usually from `available_discretization_methods()`. Requested methods are tried and the rounded candidate with the smallest realized objective is selected. |
@@ -189,7 +191,7 @@ The default `estimator = "IPW"` runs the fixed-calibration algorithm at a scalar
 | Optional constraints | `k_constraint`, `gamma_bar`, and `box_constraints`. These control optional size and box constraints for the SDP engine. |
 | Reproducibility and storage | `seed`, `try_sign_flip`, `keep_search_matrices`, and `keep_sdp_solutions`. |
 
-Main IPW outputs:
+Outputs for ordinary IPW cluster randomization
 
 | Output | Meaning |
 |---|---|
@@ -207,6 +209,27 @@ Main IPW outputs:
 ### `causal_clustering_difference_in_means()`
 
 Use `causal_clustering_algorithm(W, xi = 1, estimator = "difference in means", xi_grid = c(0.5, 1, 2), seed = 123)`. By default, it refines the IPW candidates at each source weight and scores them by squared bias plus the target `xi` times the worst-case difference-in-means variance. Supply `partitions` to score existing designs in network row order. The main function returns the winning labels in `clusters` and the loss in `objective`, with one column of labels per target for a grid. The dedicated `causal_clustering_difference_in_means()` function also returns the labels as a matrix for a single target.
+
+### Saturation designs (Appendix C.3)
+
+Each cluster independently draws a treatment probability `p_k` from a common distribution. Conditional on `p_k`, its members receive treatment independently with that probability. The parameter `p` is the mean of `p_k` across draws, and `rho = Var(p_k) / (p * (1 - p))` determines the within-cluster assignment correlation.
+
+Supply one or more target variance weights in `xi` and the weights for fitting ordinary cluster designs in `xi_grid`. Both accept finite nonnegative values. The function runs Algorithm 1 once per distinct source weight, with greedy refinement by default, and selects one partition per target. If you supply only `xi_grid`, its values serve both purposes.
+
+```r
+sat <- causal_clustering_algorithm(
+  W, design = "saturation", p = 0.4, rho = 0.6,
+  xi = c(0.5, 1), xi_grid = c(0, 0.1, 0.25, 0.5, 0.75, 1, 1.5), seed = 123
+)
+sat$selected[, c("xi", "xi_p", "xi_tilde", "source_xi", "K", "squared_bias",
+                 "weighted_variance", "objective", "grid_min_objective")]
+```
+
+For each target, the function computes `xi_p = xi / (4*p*(1-p))` and identifies the fitted partition with the lowest saturation loss. Let `b_star` be that partition’s ordinary bias and `h` the share of units with at least one neighbor. For `0 < rho < 1` and positive `b_star`, the function returns the fit at the source weight nearest `xi_tilde = xi_p*b_star / (rho*b_star + (1-rho)*h)`. If `b_star` is zero, it selects the zero-bias fit with the smallest sum of squared cluster shares.
+
+At `rho = 0`, assignments are independent Bernoulli and every partition has the same loss. The smallest source weight supplies representative labels. At `rho = 1`, whole clusters receive treatment together and the function selects the source weight nearest `xi_p`. When `p = 0.5`, `xi_p` equals the original target `xi`.
+
+`sat$clusters` contains the selected labels, with one column per target when several are supplied. In `sat$selected`, `objective` is the sum of `squared_bias` and `weighted_variance`. Comparing it with `grid_min_objective` shows how much loss, if any, the nearest-weight selection adds on the supplied grid.
 
 ### `clustering_objective_components()`
 

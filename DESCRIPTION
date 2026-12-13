@@ -1,6 +1,6 @@
 Package: CausalClustering
 Title: Causal Clustering Tools for Network Experiments
-Version: 0.1.3
+Version: 0.1.4
 Authors@R: c(
     person("Davide", "Viviano", role = "aut"),
     person("Lihua", "Lei", role = "aut"),

@@ -1571,10 +1571,12 @@ causal_clustering_algorithm2 <- function(W,
 #' Causal clustering algorithm
 #'
 #' @description
-#' With the default IPW estimator, a scalar calibration calls Algorithm 1.
+#' With the default cluster design and IPW estimator, a scalar calibration calls Algorithm 1.
 #' A grid or range calls Algorithm 2 for one design minimizing endpoint regret.
 #' For the standardized difference in means, Appendix C.5.1 selects a design
 #' separately at each positive target weight over a common library of IPW partitions.
+#' For saturation designs, Appendix C.3 selects an ordinary Algorithm 1
+#' partition separately for each target weight.
 #'
 #' @param W Symmetric binary adjacency matrix.
 #' @param xi Optional scalar or grid of `xi = (lambda * phibar_n^2 / psibar)^(-1)` values.
@@ -1582,6 +1584,8 @@ causal_clustering_algorithm2 <- function(W,
 #' @param xi_grid Optional positive grid of `xi` values. For difference in
 #'   means, supply this alone for a grid of targets, or alongside a target
 #'   calibration to choose the IPW source weights used to generate candidates.
+#'   For saturation, supply it alone for both targets and sources, or with
+#'   separate targets. Saturation weights may include zero.
 #' @param xi_range Optional length-two positive range of `xi` values.
 #' @param calibration_grid Optional positive grid of `lambda * phibar_n^2 / psibar` values.
 #' @param calibration_range Optional length-two positive range of `lambda * phibar_n^2 / psibar` values.
@@ -1591,7 +1595,7 @@ causal_clustering_algorithm2 <- function(W,
 #'   the number of eigenvectors equals the candidate K.
 #' @param seed Optional seed used by k-means rounding.
 #' @param engine Optimization engine. Use `"sdp"` for the semidefinite relaxation and
-#'   `"spectral"` for a spectral heuristic. IPW calibration grids/ranges require `"sdp"`.
+#'   `"spectral"` for a spectral heuristic. Algorithm 2 requires `"sdp"`.
 #' @param methods Character vector of rounding/discretization methods. See
 #'   [available_discretization_methods()]. All requested methods are run and
 #'   the rounded candidate with the smallest realized objective is selected.
@@ -1620,7 +1624,13 @@ causal_clustering_algorithm2 <- function(W,
 #'   supplied library the default upper bound on K is the number of units.
 #' @param lower_bounds Optional certified IPW bounds for the difference-in-means
 #'   approximation ratio. See [causal_clustering_difference_in_means()].
-#' @details For IPW, the K grid and any cluster-size cap apply throughout refinement.
+#' @param design Assignment design, either `"cluster"` (default) or
+#'   `"saturation"` for Appendix C.3 with the marginal IPW estimator.
+#' @param rho For saturation, the correlation between treatment assignments
+#'   of two distinct units in the same cluster, between zero and one inclusive.
+#' @param p For saturation, the marginal treatment probability, strictly
+#'   between zero and one.
+#' @details For ordinary IPW clustering, the K grid and any cluster-size cap apply throughout refinement.
 #'   The rounding method, index and per-K diagnostics identify the starting
 #'   partition. With refinement enabled, `refinement` records its labels, K,
 #'   objective and the edit trace. The selected K and objective describe the
@@ -1634,16 +1644,42 @@ causal_clustering_algorithm2 <- function(W,
 #'   squared bias plus `xi` times the exact worst-case difference-in-means
 #'   variance over the candidate library. A range supplies its two endpoints
 #'   as separate targets. The default source weights are the target weights.
-#' @return A list. For IPW scalar calibrations it contains the Algorithm 1 output,
+#'
+#'   Saturation fits Algorithm 1 once per distinct ordinary source weight,
+#'   with the requested rounding, refinement and constraints. For each target
+#'   `xi`, let `xi_p = xi / (4*p*(1-p))`, `h` be the share of units with
+#'   neighbors, `b` the ordinary bias component, and `q` the sum of squared
+#'   cluster shares. The normalized leading loss is
+#'   `(rho*b + (1-rho)*h)^2 + xi_p*(rho*q + (1-rho)/n)`.
+#'   Estimate the unknown optimal bias `b_star` with the bias of the fitted
+#'   grid candidate minimizing this loss. Ties favor smaller `b`, then smaller
+#'   `q`, then smaller source weight. Select the ordinary fit nearest to
+#'   `xi_tilde = xi_p*b_star/(rho*b_star + (1-rho)*h)`. Equidistant source
+#'   weights are resolved by saturation loss and then by smaller weight.
+#'   A value outside the grid selects the nearest endpoint.
+#'   A coarse grid can give a different partition from its lowest-loss candidate.
+#'   For interior `rho` and zero optimal grid bias, select the zero-bias fit
+#'   with smallest `q`. For `rho = 1`, use the nearest weight to `xi_p`
+#'   directly. For `rho = 0`, all partitions induce independent Bernoulli
+#'   assignment and the smallest source weight supplies representative labels.
+#' @return A list. With the default cluster design and IPW estimator, a scalar
+#'   calibration returns the Algorithm 1 output,
 #'   including `clusters`, `selected_k`, `selected_method`, `objective`,
-#'   `components`, SDP lower bounds, and `Gamma_n` when available. For IPW grids or
-#'   ranges it contains the Algorithm 2 output, including `clusters`,
+#'   `components`, SDP lower bounds, and `Gamma_n` when available. A grid or
+#'   range in this design returns the Algorithm 2 output, including `clusters`,
 #'   `selected_k`, `selected_method`, endpoint lower bounds, endpoint regret
 #'   values, and objective components. For difference in means, `clusters` is
 #'   a label vector for one target or a matrix with one column per target.
 #'   `selected_k`, `objective`, `components` and `Gamma_n` follow target
 #'   order. The full `selected`, `candidates` and `lower_by_k` tables are
 #'   as in [causal_clustering_difference_in_means()].
+#'   For saturation, `clusters` is a vector for one target or a matrix in
+#'   target order. `selected` reports `xi_p`, `xi_tilde`, the chosen
+#'   `source_xi`, squared bias, weighted variance, total `objective`, and
+#'   the lowest grid loss (`grid_min_objective`) with its source and bias.
+#'   `components$variance` is the coefficient multiplying the original `xi`.
+#'   `candidates` records the ordinary bias and size term for every source fit.
+#'   Either retention flag also returns the ordinary fits in `source_fits`.
 #' @export
 causal_clustering_algorithm <- function(W,
                                         xi = NULL,
@@ -1669,9 +1705,19 @@ causal_clustering_algorithm <- function(W,
                                         refinement = TRUE,
                                         estimator = "IPW",
                                         partitions = NULL,
-                                        lower_bounds = NULL) {
+                                        lower_bounds = NULL,
+                                        design = c("cluster", "saturation"),
+                                        rho = NULL,
+                                        p = NULL) {
   W <- validate_adjacency_matrix(W, binary = TRUE)
   estimator <- match.arg(estimator, c("IPW", "difference in means"))
+  design <- match.arg(design)
+  if (design == "saturation") {
+    if (estimator != "IPW") stop("Saturation designs require estimator = 'IPW'.", call. = FALSE)
+    validate_saturation_parameters(rho, p)
+  } else if (!is.null(rho) || !is.null(p)) {
+    stop("Supply `rho` and `p` only with design = 'saturation'.", call. = FALSE)
+  }
   engine <- match.arg(engine)
   methods <- standardize_discretization_methods(methods)
   objective_type <- validate_objective_type(objective_type)
@@ -1680,7 +1726,8 @@ causal_clustering_algorithm <- function(W,
                  calibration_grid = calibration_grid, calibration_range = calibration_range)
   supplied <- !vapply(inputs, is.null, logical(1L))
   source_grid <- NULL
-  if (estimator == "difference in means" && supplied["xi_grid"] && sum(supplied) > 1L) {
+  if ((estimator == "difference in means" || design == "saturation") &&
+      supplied["xi_grid"] && sum(supplied) > 1L) {
     source_grid <- xi_grid
     supplied["xi_grid"] <- FALSE
   }
@@ -1758,6 +1805,19 @@ causal_clustering_algorithm <- function(W,
     )
     out$algorithm <- "algorithm1_fixed_calibration"
     out
+  }
+
+  if (design == "saturation") {
+    name <- names(inputs)[supplied]
+    target <- inputs[[name]]
+    if (endsWith(name, "_range") && length(target) != 2L) {
+      stop("`", name, "` must be length two.", call. = FALSE)
+    }
+    if (startsWith(name, "calibration")) target <- 1 / validate_positive_grid(target, name)
+    target <- validate_nonnegative_grid(target, name)
+    if (is.null(source_grid)) source_grid <- target
+    return(saturation_grid_fit(W, target, source_grid, rho, p, fixed_call,
+                               isTRUE(keep_search_matrices) || isTRUE(keep_sdp_solutions)))
   }
 
   range_call <- function(xi_range_value = NULL, calibration_range_value = NULL) {
