@@ -90,21 +90,6 @@ head(fit$clusters)
 
 The returned object contains the selected clustering, the selected number of clusters, the selected rounding method, the realized value of the design objective, and diagnostic information from the optimization step.
 
-## Greedy refinement
-
-Under ordinary cluster randomization with the default IPW estimator, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
-
-```r
-fit <- causal_clustering_algorithm(W, xi = 1, seed = 123)
-rounded <- causal_clustering_algorithm(W, xi = 1, seed = 123, refinement = FALSE)
-fit$refinement$initial_k
-fit$selected_k
-fit$refinement$trace
-```
-
-The final partition respects the requested K range and any active cluster-size cap. Setting `min_k = max_k` allows unit moves at fixed K. An explicitly included Bernoulli candidate can have K equal to the number of units. With a scalar calibration, the trace reports loss and gains on the paper's scale of `n * fit$objective`. With a calibration range it reports endpoint regret.
-
-To refine an existing assignment, call `refine_causal_clustering_greedy(W, clusters, xi)`.
 
 ## Calibration grids
 
@@ -262,21 +247,6 @@ Output:
 
 - numeric scalar equal to `xi * variance + bias^2`.
 
-### `simulate_network_data()`
-
-Simulates covariates, a network, treatment assignments, and outcomes under a first-order network-interference model.
-
-Inputs:
-
-- `parameters_graph`: graph-generation settings;
-- `parameters_model`: outcome-model settings;
-- `D`: optional treatment vector;
-- `W`: optional adjacency matrix;
-- `seed`: optional random seed.
-
-Output:
-
-- a list containing simulated outcomes, covariates, treatment assignments, network matrices, and estimand summaries.
 
 ## Secondary functions
 
@@ -358,7 +328,12 @@ For a scalar calibration, `k_constraint = FALSE` solves one SDP across the K gri
 
 In either mode, `box_constraints = TRUE` adds `X_ij >= 0` for every `i < j`. The default is `k_constraint = FALSE, box_constraints = TRUE`. Set both switches to `FALSE` to reproduce the original shared relaxation. For calibration ranges, `box_constraints` applies to both endpoints and the regret SDP, and `k_constraint` controls the size filter on the rounded partitions.
 
-## Optional Gurobi refinement
+
+
+## Additional functions and functionalities 
+
+
+### Optional Gurobi refinement
 
 After a fixed-calibration SDP fit, call `refine_causal_clustering_gurobi()` to improve the rounded partition or tighten its optimality certificate. The ordinary clustering functions run the SDP and rounding workflow on their own.
 
@@ -375,7 +350,9 @@ Use the same adjacency matrix and vertex order as the fit. The 60 seconds are sh
 
 The default backend uses the optional Gurobi R package and a working license. For an environment with `reticulate`, `gurobipy`, NumPy and SciPy, supply `backend = "python"`. A saved fit with default storage also works. Retaining the raw SDP solutions as above provides dual multipliers for stronger starting bounds.
 
-## Lightweight spectral approximation
+
+
+### Lightweight spectral approximation
 
 The package can also be used without an SDP solver for exploratory work. The spectral engine evaluates the same squared-bias objective after rounding, but it does not solve the semidefinite relaxation and does not provide the SDP lower bound or approximation certificate.
 
@@ -396,30 +373,39 @@ fit_spectral$objective
 fit_spectral$components
 ```
 
-## Comparing clustering methods
 
-The following example uses the spectral engine so that it can run without an SDP solver.
+### Greedy refinement
+
+Implemented by default in the original objective function (refinement = TRUE) 
+
+Under ordinary cluster randomization with the default IPW estimator, `causal_clustering_algorithm()` refines the selected rounded partition. At each step it considers moving one unit into a neighboring cluster and merging two adjacent clusters. It takes the feasible edit with the largest improvement. At a fixed `xi`, it minimizes squared bias plus `xi` times variance. With a calibration range it minimizes the maximum loss relative to the corresponding endpoint SDP bounds. The procedure stops at a local optimum for these edits.
 
 ```r
-out <- run_single_network(
-  seed = 123,
-  parameters_graph = list(
-    type_graph = "geometric",
-    n = 100,
-    neighb = 2
-  ),
-  xi_seq = seq(0.1, 5, by = 0.5),
-  min_k = 2,
-  max_k = 20,
-  include_louvain = TRUE,
-  engine = "spectral",
-  objective_type = "squared",
-  methods = available_discretization_methods()
-)
-
-head(out$results)
-
-plots <- plot_objective_path(out$results)
-plots$plot_objective
-plots$plot_num_clusters
+fit <- causal_clustering_algorithm(W, xi = 1, seed = 123)
+rounded <- causal_clustering_algorithm(W, xi = 1, seed = 123, refinement = FALSE)
+fit$refinement$initial_k
+fit$selected_k
+fit$refinement$trace
 ```
+
+The final partition respects the requested K range and any active cluster-size cap. Setting `min_k = max_k` allows unit moves at fixed K. An explicitly included Bernoulli candidate can have K equal to the number of units. With a scalar calibration, the trace reports loss and gains on the paper's scale of `n * fit$objective`. With a calibration range it reports endpoint regret.
+
+To refine an existing assignment, call `refine_causal_clustering_greedy(W, clusters, xi)`.
+
+
+### `simulate_network_data()`
+
+Simulates covariates, a network, treatment assignments, and outcomes under a first-order network-interference model.
+
+Inputs:
+
+- `parameters_graph`: graph-generation settings;
+- `parameters_model`: outcome-model settings;
+- `D`: optional treatment vector;
+- `W`: optional adjacency matrix;
+- `seed`: optional random seed.
+
+Output:
+
+- a list containing simulated outcomes, covariates, treatment assignments, network matrices, and estimand summaries.
+
