@@ -14,7 +14,7 @@ The package is organized around a single main workflow:
 
 This package implements methods from:
 
-Viviano, D., Lei, L., Imbens, G., Karrer, B., Schrijvers, O., & Shi, L. (2026). *Causal clustering: design of cluster experiments under network interference*. Manuscript, May 28, 2026.
+Viviano, D., Lei, L., Imbens, G., Karrer, B., Schrijvers, O., & Shi, L. (2026). *Causal clustering: design of cluster experiments under network interference*. Manuscript, December, 2026.
 
 ## Installation
 
